@@ -16,11 +16,13 @@ from src.artifacts import (
     _best_checkpoint_name, _environment_identity, _file_sha256, _json_sha256,
     _read_detector, _restore_detector_state, _save_training, _training_lock, _training_provenance,
     read_run_manifest, restore_training, save_detector,
+    read_json, write_json_atomic,
 )
 from src.contracts import DANN_UNAVAILABLE, PipelineConfig, PreparedData, TrainingResult
 from src.data import training_rows
 from src.dataset import TextDetectionDataset, make_loader, tokenizer_sha256
 from src.model import describe_model
+from src.weighting import loss_weight_ledger
 
 logger = logging.getLogger(__name__)
 _AMP_DTYPES = {"fp16": torch.float16, "bf16": torch.bfloat16}
@@ -92,9 +94,24 @@ def _fit_run(
         "train": torch.Generator().manual_seed(cfg.seed),
         "validation": torch.Generator().manual_seed(cfg.seed + 1),
     }
+    weights, ledger = loss_weight_ledger(records["train"], cfg.loss_weighting)
+    ledger_hash = _json_sha256(ledger)
+    identity = identity | {"loss_weighting_sha256": ledger_hash}
+    ledger_path = run_dir / "loss_weighting.json"
+    if ledger_path.exists():
+        if read_json(ledger_path) != ledger:
+            raise ValueError("training identity mismatch: loss-weight ledger mismatch")
+    elif resume:
+        raise ValueError("resume requires the original loss-weight ledger")
+    else:
+        write_json_atomic(ledger_path, ledger)
     loaders = {
         role: make_loader(
-            TextDetectionDataset(rows, tokenizer, cfg.max_len), tokenizer,
+            TextDetectionDataset(
+                rows, tokenizer, cfg.max_len,
+                loss_weights=weights if role == "train" else None,
+                include_record_ids=role == "train",
+            ), tokenizer,
             batch_size=cfg.batch_size, shuffle=role == "train", num_workers=cfg.num_workers,
             pin_memory=cfg.pin_memory, generator=generators[role],
         )
@@ -112,9 +129,11 @@ def _fit_run(
         return max(0.0, (planned_updates - update) / (planned_updates - warmup_updates))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_multiplier)
-    scaler = torch.amp.GradScaler("cuda") if precision == "fp16" else None
+    scaler = torch.amp.GradScaler("cuda", init_scale=cfg.grad_scaler_init_scale) if precision == "fp16" else None
     epoch, global_step, patience_counter = 0, 0, 0
     best_metric, best_epoch, best_identity = None, None, None
+    traces = []
+    initial_model_hash = None
     if resume:
         saved = restore_training(last_checkpoint, model, identity)
         epoch = saved["epoch"]
@@ -123,6 +142,8 @@ def _fit_run(
         best_metric = saved["best_metric"]
         best_epoch = saved["best_epoch"]
         best_identity = saved["best_checkpoint"]
+        traces = saved["training_traces"]
+        initial_model_hash = saved["initial_model_sha256"]
         optimizer.load_state_dict(saved["optimizer_state"])
         scheduler.load_state_dict(saved["scheduler_state"])
         if scaler is not None:
@@ -135,13 +156,17 @@ def _fit_run(
         random.seed(cfg.seed)
         np.random.seed(cfg.seed)
         torch.manual_seed(cfg.seed)
+        initial_model_hash = _state_dict_sha256(model.state_dict())
 
     while epoch < cfg.epochs and (patience_counter == 0 or patience_counter < cfg.patience):
         epoch += 1
+        trace = {"epoch": epoch}
         train_loss, updates = _train_epoch(
             model, loaders["train"], optimizer, scheduler, scaler, parameters, cfg, device, precision,
+            trace=trace,
         )
         global_step += updates
+        traces.append(trace)
         validation_loss, validation_f1 = _validation_epoch(model, loaders["validation"], device)
         logger.info(
             "Epoch %d updates=%d/%d train_loss=%.6f validation_loss=%.6f validation_macro_f1=%.6f",
@@ -177,6 +202,8 @@ def _fit_run(
                 "validation_loss": validation_loss,
                 "validation_macro_f1": validation_f1,
             },
+            "training_traces": traces,
+            "initial_model_sha256": initial_model_hash,
         })
 
     best_path = run_dir / best_identity["name"]
@@ -185,16 +212,35 @@ def _fit_run(
     return TrainingResult(run_dir, best_path, last_checkpoint, best_epoch, best_metric)
 
 
-def _train_epoch(model, loader, optimizer, scheduler, scaler, parameters, cfg, device, precision):
+def _train_epoch(model, loader, optimizer, scheduler, scaler, parameters, cfg, device, precision, *, trace=None):
     model.train()
     optimizer.zero_grad(set_to_none=True)
     samples = window_samples = updates = 0
     loss_sum = 0.0
+    batch_digest = sha256()
+    update_trace = []
+
+    def update(sample_count):
+        lr_before = optimizer.param_groups[0]["lr"]
+        scale_before = scaler.get_scale() if scaler is not None else None
+        updated = _optimizer_update(optimizer, scheduler, scaler, parameters, sample_count, cfg.max_grad_norm)
+        if trace is not None:
+            update_trace.append({"samples": sample_count, "successful": updated,
+                                 "lr_before": lr_before, "lr_after": optimizer.param_groups[0]["lr"],
+                                 "scale_before": scale_before, "scale_after": scaler.get_scale() if scaler is not None else None})
+        return updated
+
     for batch_index, batch in enumerate(loader, start=1):
+        if cfg.loss_weighting != "natural" and "loss_weight" not in batch:
+            raise ValueError("weighted training requires loss_weight on every batch")
+        if trace is not None:
+            if "record_id" not in batch:
+                raise ValueError("training trace requires record IDs")
+            batch_digest.update(bytes.fromhex(_json_sha256(batch["record_id"])))
         with torch.autocast(
             device_type=device.type, dtype=_AMP_DTYPES.get(precision), enabled=precision != "fp32",
         ):
-            loss, _, labels = _classification_batch(model, batch, device)
+            loss, _, labels = _classification_batch(model, batch, device, weighted=True)
         loss_sum += _finite_loss(loss, "training")
         samples += labels.numel()
         window_samples += labels.numel()
@@ -203,18 +249,19 @@ def _train_epoch(model, loader, optimizer, scheduler, scaler, parameters, cfg, d
         else:
             scaler.scale(loss).backward()
         if batch_index % cfg.accum_steps == 0:
-            updated = _optimizer_update(
-                optimizer, scheduler, scaler, parameters, window_samples, cfg.max_grad_norm,
-            )
+            updated = update(window_samples)
             updates += int(updated)
             window_samples = 0
     if not samples:
         raise ValueError("training loader is empty")
     if window_samples:
-        updated = _optimizer_update(
-            optimizer, scheduler, scaler, parameters, window_samples, cfg.max_grad_norm,
-        )
+        updated = update(window_samples)
         updates += int(updated)
+    if trace is not None:
+        trace.update({"batch_sequence_sha256": batch_digest.hexdigest(), "samples": samples,
+                      "microbatches": len(loader), "attempted_updates": len(update_trace),
+                      "successful_updates": updates, "skipped_updates": len(update_trace) - updates,
+                      "updates": update_trace})
     return loss_sum / samples, updates
 
 
@@ -263,12 +310,27 @@ def _validation_epoch(model, loader, device):
     return loss_sum / len(labels), float(macro_f1)
 
 
-def _classification_batch(model, batch, device):
+def _classification_batch(model, batch, device, *, weighted=False):
     labels = batch["labels_class"].to(device)
     logits, _ = model(batch["input_ids"].to(device), batch["attention_mask"].to(device))
     logits = logits.float()
-    loss = torch.nn.functional.cross_entropy(logits, labels, reduction="sum")
+    if weighted and "loss_weight" in batch:
+        weights = batch["loss_weight"].to(device=device, dtype=torch.float32)
+        if weights.shape != labels.shape or not torch.isfinite(weights).all() or not (weights > 0).all():
+            raise ValueError("loss weights must match labels and be positive/finite")
+        loss = (torch.nn.functional.cross_entropy(logits, labels, reduction="none") * weights).sum()
+    else:
+        loss = torch.nn.functional.cross_entropy(logits, labels, reduction="sum")
     return loss, logits, labels
+
+
+def _state_dict_sha256(state):
+    digest = sha256()
+    for name, tensor in sorted(state.items()):
+        value = tensor.detach().cpu().contiguous()
+        digest.update(bytes.fromhex(_json_sha256({"name": name, "dtype": str(value.dtype), "shape": list(value.shape)})))
+        digest.update(value.reshape(-1).view(torch.uint8).numpy().tobytes())
+    return digest.hexdigest()
 
 
 def _finite_loss(loss, role):

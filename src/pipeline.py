@@ -206,6 +206,10 @@ def _selected_training_checkpoint(run_dir: Path, owner: dict) -> tuple[Path, str
         raise ValueError("last checkpoint must be a file in the owning run")
     last = _read_training_checkpoint(last_path, mmap=True)
     identity = last["identity"]
+    if "loss_weighting_sha256" in identity:
+        ledger = run_dir / "loss_weighting.json"
+        if ledger.is_symlink() or _json_sha256(read_json(ledger)) != identity["loss_weighting_sha256"]:
+            raise ValueError("training loss-weight ledger hash mismatch")
     if identity.get("run_manifest_sha256") != _json_sha256(owner):
         raise ValueError("checkpoint owning run identity mismatch")
     tokenizer_digest = owner.get("initialization", {}).get("tokenizer_sha256")

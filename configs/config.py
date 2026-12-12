@@ -117,6 +117,11 @@ def validate_config(cfg: PipelineConfig, *, require_experiment_fields: bool = Fa
     for field in ("learning_rate", "max_grad_norm"):
         _number(getattr(cfg, field), field, minimum=0, inclusive_minimum=False)
     _number(cfg.weight_decay, "weight_decay", minimum=0)
+    _number(cfg.grad_scaler_init_scale, "grad_scaler_init_scale", minimum=0, inclusive_minimum=False)
+    if cfg.loss_weighting not in ("natural", "domain_label_independent", "domain_label_balanced"):
+        raise ValueError("unsupported loss_weighting policy")
+    if cfg.baseline_kind is not None and cfg.loss_weighting != "natural":
+        raise ValueError("loss_weighting is supported only by the encoder trainer")
     for field in ("lora_dropout", "head_dropout"):
         _number(getattr(cfg, field), field, minimum=0, exclusive_maximum=1)
     _number(cfg.warmup_ratio, "warmup_ratio", minimum=0, exclusive_maximum=1)

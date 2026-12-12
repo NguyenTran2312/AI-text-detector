@@ -46,6 +46,8 @@ class PipelineConfig:
     batch_size: int = 16
     accum_steps: int = 2
     precision: Literal["auto", "fp32", "fp16", "bf16"] = "auto"
+    loss_weighting: Literal["natural", "domain_label_independent", "domain_label_balanced"] = "natural"
+    grad_scaler_init_scale: float = 65536.0
     num_workers: int = 0
     pin_memory: bool = False
     selection_metric: Literal["macro_f1"] = "macro_f1"
