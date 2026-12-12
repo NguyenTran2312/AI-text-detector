@@ -8,8 +8,8 @@ from uuid import uuid4
 
 from configs.config import validate_config
 from src.artifacts import (
-    RUN_MANIFEST_NAME, _directory_lock, _file_sha256, _json_sha256, _verify_training_best,
-    create_run, publish_directory, read_json, write_json_atomic,
+    _directory_lock, _file_sha256, _json_sha256, _read_training_checkpoint, _verify_training_best,
+    create_run, publish_directory, read_json, read_run_manifest, write_json_atomic,
 )
 from src.contracts import ModelBundle, PipelineConfig, PreparedData, Record, SPLIT_ROLES, TrainingResult
 from src.data import get_split, prepare_data
@@ -92,14 +92,9 @@ def run_train(
         if run_dir is None:
             run_dir = resume_from.parent
         run_dir = Path(run_dir).resolve()
-        if resume_from != run_dir / "last.pt" or not (run_dir / RUN_MANIFEST_NAME).is_file():
+        if resume_from != run_dir / "last.pt":
             raise ValueError("resume_from must refer to last.pt in its owning run")
-        provenance = read_json(run_dir / RUN_MANIFEST_NAME)
-        if (
-            provenance.get("data") != {"manifest_sha256": _json_sha256(data.manifest)}
-            or not isinstance(provenance.get("initialization"), dict)
-        ):
-            raise ValueError("owning run data or initialization identity mismatch")
+        _managed_run_manifest(run_dir, data)
     else:
         if initial_weights is None and allow_random_init is not True:
             raise ValueError("supply initial_weights or explicitly opt in with allow_random_init=True")
@@ -120,29 +115,40 @@ def run_train(
             "seed": cfg.seed,
         })
     assert run_dir is not None
-    return fit(model, data, cfg, run_dir, resume_from, tokenizer=tokenizer)
+    return fit(
+        model, data, cfg, run_dir, resume_from, tokenizer=tokenizer, require_run_manifest=True,
+    )
+
+
+def _managed_run_manifest(run_dir: Path, data: PreparedData) -> dict:
+    manifest = read_run_manifest(run_dir)
+    if (
+        manifest["data"] != {"manifest_sha256": _json_sha256(data.manifest)}
+        or "initialization" not in manifest
+    ):
+        raise ValueError("owning run data or initialization identity mismatch")
+    return manifest
 
 
 def freeze_model_bundle(
     cfg: PipelineConfig, data: PreparedData, result: TrainingResult, *, tokenizer,
 ) -> ModelBundle:
     """Freeze the selected checkpoint, run config, shortlist, and calibration protocol."""
-    import torch
-
     from src.dataset import tokenizer_sha256
     from src.evaluate import THRESHOLD_ALGORITHM_VERSION
 
     if cfg.calibration_fpr_budget is None:
         raise ValueError("a calibration FPR budget is required to freeze the experiment protocol")
     run_dir = result.run_dir
-    provenance = read_json(run_dir / RUN_MANIFEST_NAME)
-    if provenance["data"]["manifest_sha256"] != _json_sha256(data.manifest):
-        raise ValueError("selected run and prepared manifest differ")
+    provenance = _managed_run_manifest(run_dir, data)
+    owner_hash = _json_sha256(provenance)
     if tokenizer_sha256(tokenizer) != provenance["initialization"]["tokenizer_sha256"]:
         raise ValueError("bundle tokenizer differs from the training tokenizer")
     if result.last_checkpoint != run_dir / "last.pt":
         raise ValueError("selected checkpoint must belong to the training run")
-    last = torch.load(result.last_checkpoint, map_location="cpu", weights_only=True, mmap=True)
+    last = _read_training_checkpoint(result.last_checkpoint, mmap=True)
+    if last["identity"].get("run_manifest_sha256") != owner_hash:
+        raise ValueError("checkpoint owning run identity mismatch")
     if last.get("best_epoch") != result.best_epoch or last.get("best_metric") != result.best_metric:
         raise ValueError("selected epoch or metric differs from the last training checkpoint")
     best_path = _verify_training_best(run_dir, last["best_checkpoint"], result.best_epoch)
@@ -160,6 +166,7 @@ def freeze_model_bundle(
         "config": config,
         "code": provenance["code"],
         "run_identity_sha256": provenance["identity_sha256"],
+        "run_manifest_sha256": owner_hash,
         "initialization": provenance["initialization"],
         "shortlist": [{
             "run_id": provenance["run_id"],

@@ -18,7 +18,7 @@ from torch.amp import autocast
 from configs.config import CFG, validate_config
 from src.artifacts import (
     _best_checkpoint_name, _environment_identity, _file_sha256, _json_sha256,
-    _read_detector, _restore_detector_state, _save_training, _training_code_identity, _training_lock,
+    _read_detector, _restore_detector_state, _save_training, _training_lock, _training_provenance,
     restore_training, save_detector,
 )
 from src.contracts import PipelineConfig, PreparedData, TrainingResult
@@ -32,7 +32,7 @@ _AMP_DTYPES = {"fp16": torch.float16, "bf16": torch.bfloat16}
 
 def fit(
     model: torch.nn.Module, data: PreparedData, cfg: PipelineConfig, run_dir: Path,
-    resume_from: Path | None = None, *, tokenizer: object,
+    resume_from: Path | None = None, *, tokenizer: object, require_run_manifest: bool = False,
 ) -> TrainingResult:
     """Train and select a detector using the supplied tokenizer.
 
@@ -71,7 +71,7 @@ def fit(
         identity = _training_identity(
             config, data, records, description, tokenizer, device, precision,
         )
-        identity["code"] = _training_code_identity(run_dir)
+        identity.update(_training_provenance(run_dir, require_run_manifest=require_run_manifest))
         return _fit_run(
             model, records, cfg, run_dir, last_checkpoint, resume_from is not None,
             tokenizer, device, precision, identity,

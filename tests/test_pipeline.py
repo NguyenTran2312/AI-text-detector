@@ -24,10 +24,11 @@ from transformers import AutoModel, PreTrainedTokenizerFast
 
 import cli
 from configs.config import load_config
-from src.artifacts import load_detector
+from src.artifacts import load_detector, save_detector
 from src.contracts import Record
 from src.error_analysis import read_scored_output, run_error_analysis
 from src.inference import load_bundle, score_records
+from src.model import build_detector
 from src.pipeline import freeze_model_bundle, load_prepared, run_train
 from tests.fixtures import offline_model, tiny_backbone_config
 
@@ -370,3 +371,50 @@ class PipelineTests(unittest.TestCase):
         torch.save(checkpoint, path)
         with self.assertRaisesRegex(ValueError, "lora_alpha"):
             load_detector(path)
+
+    def test_managed_checkpoint_pair_cannot_move_between_initializations(self):
+        cfg = replace(load_config(self.config, {}), run_id=None, training_mode="frozen")
+        data = load_prepared(self.prepared, ("train", "validation"))
+        with offline_model():
+            runs = []
+            for seed, name in ((19, "first-owner"), (37, "second-owner")):
+                torch.manual_seed(seed)
+                initial = self.root / f"{name}-weights.pt"
+                encoder = AutoModel.from_config(tiny_backbone_config())
+                torch.save(encoder.state_dict(), initial)
+                runs.append(run_train(
+                    cfg, data, self.root / "runs" / name, tokenizer=self.tokenizer,
+                    backbone_config=self.backbone, initial_weights=initial,
+                ))
+            source, target = runs
+            for checkpoint in (source.best_checkpoint, source.last_checkpoint):
+                shutil.copyfile(checkpoint, target.run_dir / checkpoint.name)
+
+            with self.subTest(operation="resume"):
+                with self.assertRaisesRegex(ValueError, "training identity mismatch"):
+                    run_train(
+                        cfg, data, target.run_dir, resume_from=target.last_checkpoint,
+                        tokenizer=self.tokenizer, backbone_config=self.backbone,
+                    )
+            with self.subTest(operation="freeze"):
+                copied_selection = replace(
+                    source, run_dir=target.run_dir,
+                    best_checkpoint=target.run_dir / source.best_checkpoint.name,
+                    last_checkpoint=target.last_checkpoint,
+                )
+                with self.assertRaisesRegex(ValueError, "owning run identity mismatch"):
+                    freeze_model_bundle(cfg, data, copied_selection, tokenizer=self.tokenizer)
+                self.assertFalse((target.run_dir / "model").exists())
+
+    def test_detector_schema_requires_complete_backbone_configuration(self):
+        path = self.root / "incomplete-backbone.pt"
+        cfg = replace(load_config(self.config, {}), training_mode="frozen")
+        backbone = tiny_backbone_config(hidden_act="relu").to_dict()
+        with offline_model():
+            save_detector(path, build_detector(cfg, backbone, initial_weights=None))
+            self.assertEqual(load_detector(path).transformer.config.hidden_act, "relu")
+            checkpoint = torch.load(path, weights_only=True)
+            del checkpoint["model"]["backbone_config"]["hidden_act"]
+            torch.save(checkpoint, path)
+            with self.assertRaisesRegex(ValueError, "hidden_act"):
+                load_detector(path)

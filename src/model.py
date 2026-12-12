@@ -106,7 +106,8 @@ def _binary_head(input_size: int, hidden_size: int, dropout: float) -> nn.Sequen
 
 
 def build_detector(
-    cfg: PipelineConfig, backbone_config: dict, initial_weights: Path | None,
+    cfg: PipelineConfig, backbone_config: dict, initial_weights: Path | None, *,
+    require_complete_backbone_config: bool = False,
 ) -> nn.Module:
     """Build offline from a Transformers config and a raw encoder state_dict, if supplied."""
     validate_config(cfg)
@@ -115,6 +116,16 @@ def build_detector(
     config_fields = backbone_config.copy()
     model_type = config_fields.pop("model_type")
     encoder_config = AutoConfig.for_model(model_type, **config_fields)
+    if require_complete_backbone_config:
+        normalized = encoder_config.to_dict()
+        different = normalized.keys() ^ backbone_config.keys()
+        different.update(
+            field for field in normalized.keys() & backbone_config.keys()
+            if normalized[field] != backbone_config[field]
+        )
+        if different:
+            fields = ", ".join(sorted(different))
+            raise ValueError(f"detector artifact requires complete normalized backbone_config: {fields}")
     encoder = AutoModel.from_config(encoder_config, trust_remote_code=False)
     if initial_weights is not None:
         state_dict = torch.load(Path(initial_weights), map_location="cpu", weights_only=True)

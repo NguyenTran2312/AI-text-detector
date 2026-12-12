@@ -131,7 +131,10 @@ def load_detector(path: Path) -> DANN_TextDetector:
         raise ValueError("detector artifact is missing detector state")
     cfg = PipelineConfig(**config)
     with torch.device("cpu"), torch.random.fork_rng(devices=[]):
-        detector = build_detector(cfg, description["backbone_config"], initial_weights=None)
+        detector = build_detector(
+            cfg, description["backbone_config"], initial_weights=None,
+            require_complete_backbone_config=True,
+        )
     _restore_detector_state(detector, payload)
     return detector.eval()
 
@@ -151,17 +154,24 @@ def _restore_detector_state(detector: DANN_TextDetector, payload: dict) -> None:
         detector.update_alpha(payload["grl_alpha"])
 
 
-def restore_training(path: Path, model: torch.nn.Module, expected_identity: dict) -> dict:
-    """Load an epoch-boundary state on CPU and restore its model weights strictly."""
+def _read_training_checkpoint(path: Path, *, mmap: bool = False) -> dict:
     import torch
 
-    path = Path(path)
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(state, dict) or state.get("artifact_type") != "training" or (
-        state.get("schema_version") != _TRAINING_SCHEMA_VERSION
+    state = torch.load(Path(path), map_location="cpu", weights_only=True, mmap=mmap)
+    if (
+        not isinstance(state, dict) or state.get("artifact_type") != "training"
+        or state.get("schema_version") != _TRAINING_SCHEMA_VERSION
+        or not isinstance(state.get("identity"), dict)
     ):
         raise ValueError("unsupported training checkpoint schema")
-    if state.get("identity") != expected_identity:
+    return state
+
+
+def restore_training(path: Path, model: torch.nn.Module, expected_identity: dict) -> dict:
+    """Load an epoch-boundary state on CPU and restore its model weights strictly."""
+    path = Path(path)
+    state = _read_training_checkpoint(path)
+    if state["identity"] != expected_identity:
         raise ValueError("training identity mismatch")
     _verify_training_best(path.parent, state["best_checkpoint"], state["best_epoch"])
     model.load_state_dict(state["model_state"], strict=True)
@@ -337,15 +347,39 @@ def _code_identity() -> dict:
     }
 
 
-def _training_code_identity(run_dir: Path) -> dict:
-    """Capture current code and check the owning run's recorded code, when present."""
-    code = _code_identity()
+def read_run_manifest(run_dir: Path, *, required: bool = True) -> dict | None:
+    """Read an owning run and verify its canonical provenance digest."""
     manifest_path = run_dir / RUN_MANIFEST_NAME
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict) or manifest.get("code") != code:
-            raise ValueError(f"run manifest code identity mismatch: {manifest_path}")
-    return code
+    if not manifest_path.is_file():
+        if required or manifest_path.exists():
+            raise ValueError(f"owning run manifest is missing: {manifest_path}")
+        return None
+    manifest = read_json(manifest_path)
+    envelope = {"schema_version", "run_id", "created_at_utc", "identity_sha256"}
+    identity = {key: value for key, value in manifest.items() if key not in envelope}
+    required_fields = {"config", "code", "environment", "data"}
+    if (
+        manifest.get("schema_version") != 1 or manifest.get("run_id") != run_dir.name
+        or not isinstance(manifest.get("created_at_utc"), str)
+        or not required_fields <= identity.keys()
+        or identity.keys() - (required_fields | {"initialization"})
+        or not all(isinstance(value, dict) for value in identity.values())
+        or manifest.get("identity_sha256") != _json_sha256(identity)
+    ):
+        raise ValueError(f"owning run manifest identity mismatch: {manifest_path}")
+    return manifest
+
+
+def _training_provenance(run_dir: Path, *, require_run_manifest: bool) -> dict:
+    """Bind a checkpoint to its Git identity and, when present, its validated owner."""
+    code = _code_identity()
+    manifest = read_run_manifest(run_dir, required=require_run_manifest)
+    if manifest is not None and manifest["code"] != code:
+        raise ValueError(f"run manifest code identity mismatch: {run_dir / RUN_MANIFEST_NAME}")
+    return {
+        "code": code,
+        "run_manifest_sha256": _json_sha256(manifest) if manifest is not None else None,
+    }
 
 
 def _environment_identity() -> dict:
