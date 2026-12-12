@@ -57,10 +57,42 @@ cd AI-text-detector
 
 ### Cài đặt thư viện
 
-```bash
-pip install -r requirements.txt
+Môi trường CPU đã kiểm chứng dùng CPython 3.14.10 trên Windows x64. Python 3.11 là mục tiêu đề xuất ban đầu. Máy triển khai có Python 3.14 và các wheel tương thích, nên môi trường `.venv` dùng bản đó.
 
+```powershell
+python -m venv .venv
+./.venv/Scripts/python.exe -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-lock.txt
+./.venv/Scripts/python.exe -m pip check
+./.venv/Scripts/python.exe -B -m unittest tests.test_config_artifacts -v
 ```
+
+`requirements-lock.txt` chốt phiên bản cho Windows x64 và Python 3.14 với PyTorch CPU. `requirements.txt` liệt kê sáu thư viện lõi để giải phụ thuộc khi dùng môi trường khác.
+
+| Khi cần | Gói cài thêm |
+| --- | --- |
+| CLI thử nghiệm cũ, ablation và biểu đồ | `polars`, `matplotlib`, `seaborn`, `wandb` |
+| Notebook EDA và baseline cũ | `nltk`, `lightgbm` |
+| Tăng cường dữ liệu qua API | `groq` |
+| Quét siêu tham số | `optuna` |
+
+### Cấu hình JSON và định danh lượt chạy
+
+`configs.config.load_config(path, overrides)` áp dụng giá trị mặc định, sau đó đọc JSON và áp dụng override tường minh theo từng trường cấp cao nhất. Các đường dẫn khai báo trong JSON hoặc override được tính từ thư mục chứa file cấu hình. Thư mục mặc định cho lượt chạy là `outputs/runs/` trong worktree.
+
+Ví dụ cú pháp cho một lượt chạy giả lập
+
+```json
+{
+  "run_id": "offline-smoke",
+  "paths": {"development": "fixtures/dev.jsonl", "final_test": "fixtures/test.jsonl"},
+  "development_ratios": {"train": 0.6, "validation": 0.2, "calibration": 0.2},
+  "calibration_fpr_budget": 0.05
+}
+```
+
+Khai báo `development_ratios` hoặc `split_ids` theo vai trò, cùng `calibration_fpr_budget` trong khoảng `[0, 1)`. Các vai trò split là `train`, `validation`, `calibration`, `final_test` và `adaptation`. Mục `paths` cũng chấp nhận `development` cho dữ liệu nguồn cần chia và `predict` cho đầu vào dự đoán.
+
+`src.artifacts.create_run` ghi `run_manifest.json` với cấu hình đã giải quyết, commit Git, hash thay đổi mã nguồn, phiên bản môi trường và hash manifest dữ liệu. Có thể bỏ `run_id` để hệ thống tạo tên từ hash định danh. Thư mục trùng tên sẽ báo lỗi. Các lệnh CLI cũ ở phần sau vẫn dùng `CFG` trong giai đoạn chuyển đổi.
 
 ### Tải Dataset (Download Links)
 Vui lòng tải các file dữ liệu dưới đây và đặt vào thư mục lưu trữ của bạn (ví dụ: trên Google Drive hoặc thư mục local) trước khi tiến hành huấn luyện:
