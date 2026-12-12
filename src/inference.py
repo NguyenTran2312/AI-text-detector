@@ -108,7 +108,7 @@ def load_bundle(root: Path) -> ModelBundle:
         ):
             raise ValueError("invalid scoring-only fit provenance")
     else:
-        _validate_protocol(protocol, manifest["model_hash"])
+        _validate_protocol(protocol, manifest["model_hash"], require_registration=backend != "encoder")
     if stage == "calibrated":
         if manifest.get("parent_model_hash") != manifest["model_hash"]:
             raise ValueError("calibrated bundle's parent model identity mismatch")
@@ -136,7 +136,7 @@ def _validate_scoring(scoring: dict, backend: str) -> None:
         raise ValueError("unsupported baseline scoring configuration")
 
 
-def _validate_protocol(protocol: dict, model_hash: str) -> None:
+def _validate_protocol(protocol: dict, model_hash: str, *, require_registration: bool) -> None:
     shortlist = protocol.get("shortlist")
     seeds = protocol.get("seeds")
     hashes = protocol.get("split_hashes")
@@ -159,14 +159,15 @@ def _validate_protocol(protocol: dict, model_hash: str) -> None:
         or not _is_probability(calibration.get("fpr_budget")) or calibration["fpr_budget"] == 1
     ):
         raise ValueError("invalid frozen experiment protocol")
-    if "registration_sha256" in protocol:
+    if require_registration or {"registration_sha256", "selected_run_id", "fit"} & protocol.keys():
+        _require_registration(protocol)
         selected = [
             entry for entry in shortlist if entry.get("run_id") == protocol.get("selected_run_id")
         ]
         fit = protocol.get("fit")
         config = protocol["config"]
         if (
-            not _is_hash(protocol["registration_sha256"]) or len(selected) != 1
+            len(selected) != 1
             or selected[0].get("model_hash") != model_hash
             or selected[0].get("config_sha256") != _json_sha256(config)
             or config.get("run_id") != protocol.get("selected_run_id")
@@ -175,6 +176,11 @@ def _validate_protocol(protocol: dict, model_hash: str) -> None:
             or fit.get("config") != config
         ):
             raise ValueError("registered model does not match the frozen shortlist")
+
+
+def _require_registration(protocol: dict) -> None:
+    if not _is_hash(protocol.get("registration_sha256")):
+        raise ValueError("a valid experiment registration_sha256 is required")
 
 
 def _is_hash(value):
@@ -307,6 +313,7 @@ def register_model_bundle(root: Path, candidate: ModelBundle, protocol: dict) ->
     fit = read_json(candidate.root / PROTOCOL)
     if fit.get("eligibility") != _FIT_ONLY:
         raise ValueError("shortlist registration requires a scoring-only candidate")
+    _require_registration(protocol)
     if fit["fit"]["train_sha256"] != protocol["split_hashes"]["train"]:
         raise ValueError("candidate training rows differ from the registered training split")
     if (

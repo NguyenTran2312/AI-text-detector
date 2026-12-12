@@ -364,6 +364,39 @@ class PipelineTests(unittest.TestCase):
             freeze_model_bundle(cfg, data, result, tokenizer=custom)
         self.assertFalse((destination / "model").exists())
 
+    def test_initial_weights_hash_matches_snapshot_used_for_training(self):
+        cfg = load_config(self.config, {"run_id": "snapshotted-weights", "training_mode": "frozen"})
+        data = load_prepared(self.prepared, ("train", "validation"))
+        destination = self.root / "runs" / "snapshotted-weights"
+        original = self.root / "original-weights.pt"
+        replacement = self.root / "replacement-weights.pt"
+        with offline_model():
+            encoder = AutoModel.from_config(tiny_backbone_config())
+            expected = encoder.state_dict()
+            torch.save(expected, original)
+            torch.save({
+                key: value + 0.125 if value.is_floating_point() else value
+                for key, value in expected.items()
+            }, replacement)
+            digest = sha256(original.read_bytes()).hexdigest()
+
+            def replace_caller_path(cfg, backbone_config, weights):
+                replacement.replace(original)
+                return build_detector(cfg, backbone_config, weights)
+
+            with patch("src.model.build_detector", side_effect=replace_caller_path) as build:
+                result = run_train(
+                    cfg, data, destination, tokenizer=self.tokenizer, backbone_config=self.backbone,
+                    initial_weights=original,
+                )
+            build.assert_called_once()
+            restored = load_detector(result.best_checkpoint)
+        self.assertNotEqual(digest, sha256(original.read_bytes()).hexdigest())
+        initialization = self.read_json(destination / "run_manifest.json")["initialization"]
+        self.assertEqual(digest, initialization["weights_sha256"])
+        for key, tensor in expected.items():
+            torch.testing.assert_close(tensor, restored.transformer.state_dict()[key], atol=0, rtol=0)
+
     def test_detector_schema_requires_lora_alpha(self):
         path = self.root / "incomplete-detector.pt"
         checkpoint = torch.load(self.bundle / "detector.pt", weights_only=True)

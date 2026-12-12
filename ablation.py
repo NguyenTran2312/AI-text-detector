@@ -23,6 +23,7 @@ _POLICY = {
     "selection": "highest mean across all registered seeds within each method",
     "tie_break": "lowest variant SHA-256",
 }
+_CORE_BACKBONE_ERROR = 'registered encoder candidates require backbone="roberta-base" and model_type="roberta"'
 _LORA_OPTIONS = ("lora_rank", "lora_alpha", "lora_dropout", "lora_target_modules")
 _ENCODER_OPTIONS = (
     "head_hidden_size", "head_dropout",
@@ -169,13 +170,17 @@ def _plan_candidates(configs: tuple[PipelineConfig, ...]) -> tuple:
         elif kind != "majority":
             tuning = {"baseline_c": cfg.baseline_c}
         if kind in (None, "frozen_features_lr"):
+            if cfg.backbone != "roberta-base":
+                raise ValueError(_CORE_BACKBONE_ERROR)
             if kind == "frozen_features_lr" and cfg.initial_weights_path is None:
                 raise ValueError("frozen_features_lr requires explicit local initial_weights_path")
             key = (cfg.tokenizer_path, cfg.backbone_config_path, cfg.initial_weights_path, cfg.allow_random_init)
             if key not in asset_cache:
                 asset_cache[key] = local_encoder_inputs(cfg)
             assets[cfg.run_id] = asset_cache[key]
-            _, _, initialization = assets[cfg.run_id]
+            _, architecture, initialization = assets[cfg.run_id]
+            if architecture.get("model_type") != "roberta":
+                raise ValueError(_CORE_BACKBONE_ERROR)
             encoder = {"backbone": cfg.backbone, "revision": cfg.revision, "max_len": cfg.max_len} | initialization
             if shared_encoder is not None and encoder != shared_encoder:
                 raise ValueError("encoder candidates must share one backbone, tokenizer, initialization, and max_len")

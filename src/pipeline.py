@@ -4,6 +4,8 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from configs.config import validate_config
@@ -108,9 +110,16 @@ def run_train(
 
     # Torch initializes the head and LoRA matrices before fit can seed its loop.
     torch.manual_seed(cfg.seed)
-    if resume_from is None:
-        initial_hash = _file_sha256(Path(initial_weights)) if initial_weights is not None else None
-    model = build_detector(cfg, backbone_config, initial_weights)
+    initial_hash = None
+    if initial_weights is None:
+        model = build_detector(cfg, backbone_config, initial_weights=None)
+    else:
+        # Hash and deserialize the same private copy of the caller-supplied weights.
+        with TemporaryDirectory(prefix="detector-initial-weights-") as staging:
+            snapshot = Path(staging) / "encoder.pt"
+            copyfile(initial_weights, snapshot)
+            initial_hash = _file_sha256(snapshot)
+            model = build_detector(cfg, backbone_config, snapshot)
     if resume_from is None:
         run_dir = create_run(cfg, data.manifest, run_dir=run_dir, initialization={
             "kind": "random" if initial_weights is None else "local-pretrained",

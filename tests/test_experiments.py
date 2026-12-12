@@ -14,7 +14,7 @@ from src.baselines import fit_baseline
 from ablation import _select_shortlist, run_experiments
 from src.contracts import Record
 from src.data import get_split
-from src.inference import PROTOCOL, load_bundle, score_records
+from src.inference import PROTOCOL, load_bundle, register_model_bundle, score_records
 from src.pipeline import load_prepared, run_calibrate, run_evaluate, run_prepare
 
 
@@ -289,3 +289,57 @@ class ExperimentTests(unittest.TestCase):
         write_json_atomic(root / "manifest.json", manifest)
         with self.assertRaisesRegex(ValueError, "frozen shortlist"):
             load_bundle(root)
+
+
+    def test_runner_requires_roberta_base_and_roberta_architecture(self):
+        from tests.test_pipeline import _tiny_tokenizer
+
+        assets = self.root / "local"
+        _tiny_tokenizer().save_pretrained(assets)
+        architecture = assets / "architecture.json"
+        options = {
+            "tokenizer_path": "local", "backbone_config_path": "local/architecture.json",
+            "allow_random_init": True, "baseline_kind": None,
+        }
+        with patch("ablation._fit_candidate", side_effect=AssertionError("fit must not start")) as fit:
+            for name, backbone, model_type in (
+                ("declaration", "bert-base-uncased", "roberta"),
+                ("architecture", "roberta-base", "bert"),
+            ):
+                with self.subTest(name=name):
+                    write_json_atomic(architecture, {"model_type": model_type})
+                    config = self.config(name, backbone=backbone, **options)
+                    with self.assertRaisesRegex(ValueError, "roberta-base.*model_type.*roberta"):
+                        run_experiments((config,), self.data)
+        fit.assert_not_called()
+        self.assertFalse((self.root / "runs").exists())
+
+    def test_promotion_requires_registered_protocol(self):
+        (root,) = run_experiments((self.config("word"),), self.data)
+        candidate = load_bundle(root.parents[1] / "candidates" / "word")
+        protocol = read_json(root / PROTOCOL)
+        del protocol["registration_sha256"]
+        output = self.root / "unregistered"
+        with self.assertRaisesRegex(ValueError, "registration_sha256"):
+            register_model_bundle(output, candidate, protocol)
+        self.assertFalse(output.exists())
+
+    def test_rehashed_unregistered_baseline_protocol_cannot_calibrate(self):
+        (root,) = run_experiments((self.config("word"),), self.data)
+        child = run_calibrate(root, self.prepared, self.root / "calibrated")
+        for bundle_root in (root, child.root):
+            with self.subTest(bundle=bundle_root):
+                protocol = read_json(bundle_root / PROTOCOL)
+                del protocol["registration_sha256"]
+                if bundle_root == root:
+                    del protocol["selected_run_id"]
+                    del protocol["fit"]
+                write_json_atomic(bundle_root / PROTOCOL, protocol)
+                manifest_file = bundle_root / "manifest.json"
+                manifest = read_json(manifest_file)
+                manifest["files"][PROTOCOL] = _file_sha256(bundle_root / PROTOCOL)
+                write_json_atomic(manifest_file, manifest)
+                with self.assertRaisesRegex(ValueError, "registration_sha256"):
+                    load_bundle(bundle_root)
+        with self.assertRaisesRegex(ValueError, "registration_sha256"):
+            run_calibrate(root, self.prepared, self.root / "unregistered")
