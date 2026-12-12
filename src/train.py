@@ -35,6 +35,7 @@ def fit(
     Supply a built-in fast Transformers tokenizer or a custom tokenizer whose
     training_fingerprint() returns a stable string describing its encoding and padding.
     Managed runs require prepared rows that match the owning run's data and configuration.
+    For an initialized run, the tokenizer must match the recorded initialization.
     """
     validate_config(cfg)
     description = describe_model(model)
@@ -71,6 +72,12 @@ def fit(
                 raise ValueError("owning run data identity mismatch")
             if _json_sha256(owner["config"]) != identity["config_sha256"]:
                 raise ValueError("owning run configuration differs from the training configuration")
+            initialization = owner.get("initialization")
+            if (
+                initialization is not None
+                and identity["tokenizer_sha256"] != initialization.get("tokenizer_sha256")
+            ):
+                raise ValueError("training tokenizer does not match the owning run initialization")
         identity.update(_training_provenance(run_dir, owner))
         return _fit_run(
             model, records, cfg, run_dir, last_checkpoint, resume_from is not None,

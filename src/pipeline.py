@@ -162,11 +162,11 @@ def _freeze_model_bundle(cfg, data, result, *, tokenizer, for_selection):
     run_dir = result.run_dir
     provenance = _managed_run_manifest(run_dir, data)
     owner_hash = _json_sha256(provenance)
-    if tokenizer_sha256(tokenizer) != provenance["initialization"]["tokenizer_sha256"]:
+    if tokenizer_sha256(tokenizer) != provenance["initialization"].get("tokenizer_sha256"):
         raise ValueError("bundle tokenizer differs from the training tokenizer")
     if result.last_checkpoint != run_dir / "last.pt":
         raise ValueError("selected checkpoint must belong to the training run")
-    best_path, checkpoint_hash, epoch, metric = _selected_training_checkpoint(run_dir, owner_hash)
+    best_path, checkpoint_hash, epoch, metric = _selected_training_checkpoint(run_dir, provenance)
     if epoch != result.best_epoch or metric != result.best_metric:
         raise ValueError("selected epoch or metric differs from the last training checkpoint")
     if result.best_checkpoint != best_path:
@@ -200,13 +200,17 @@ def _freeze_model_bundle(cfg, data, result, *, tokenizer, for_selection):
     )
 
 
-def _selected_training_checkpoint(run_dir: Path, owner_digest: str) -> tuple[Path, str, int, float]:
+def _selected_training_checkpoint(run_dir: Path, owner: dict) -> tuple[Path, str, int, float]:
     last_path = run_dir / "last.pt"
     if last_path.is_symlink() or not last_path.is_file():
         raise ValueError("last checkpoint must be a file in the owning run")
     last = _read_training_checkpoint(last_path, mmap=True)
-    if last["identity"].get("run_manifest_sha256") != owner_digest:
+    identity = last["identity"]
+    if identity.get("run_manifest_sha256") != _json_sha256(owner):
         raise ValueError("checkpoint owning run identity mismatch")
+    tokenizer_digest = owner.get("initialization", {}).get("tokenizer_sha256")
+    if tokenizer_digest is None or identity.get("tokenizer_sha256") != tokenizer_digest:
+        raise ValueError("checkpoint tokenizer does not match the owning run initialization")
     best, epoch, metric = last["best_checkpoint"], last["best_epoch"], last["best_metric"]
     return _verify_training_best(run_dir, best, epoch), best["sha256"], epoch, metric
 
@@ -249,7 +253,7 @@ def verify_training_completion(run_dir: Path) -> dict:
     if last_digest != completion["artifacts"].get("last_checkpoint_sha256"):
         raise ValueError("last checkpoint hash mismatch")
     owner_digest = _json_sha256(provenance)
-    _, best_digest, epoch, metric = _selected_training_checkpoint(run_dir, owner_digest)
+    _, best_digest, epoch, metric = _selected_training_checkpoint(run_dir, provenance)
     selected = selection if "fit" in protocol else protocol["shortlist"][0]
     if (
         selection.get("run_manifest_sha256") != owner_digest

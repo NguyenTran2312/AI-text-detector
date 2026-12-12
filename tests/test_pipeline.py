@@ -24,13 +24,16 @@ from transformers import AutoModel, PreTrainedTokenizerFast
 
 import cli
 from configs.config import load_config
-from src.artifacts import _json_sha256, create_run, load_detector, save_detector
+from src.artifacts import (
+    _file_sha256, _json_sha256, create_run, load_detector, save_detector, write_json_atomic,
+)
 from src.contracts import Record
 from src.data import get_split
+from src.dataset import tokenizer_sha256
 from src.error_analysis import read_scored_output, run_error_analysis
 from src.inference import load_bundle, score_records
 from src.model import build_detector
-from src.pipeline import freeze_model_bundle, load_prepared, run_train
+from src.pipeline import freeze_model_bundle, load_prepared, run_train, verify_training_completion
 from src.train import fit
 from tests.fixtures import offline_model, tiny_backbone_config
 
@@ -363,6 +366,73 @@ class PipelineTests(unittest.TestCase):
                         fit(model, fitted, cfg, owner, tokenizer=self.tokenizer,
                             require_run_manifest=require_owner)
                 self.assertFalse((owner / "last.pt").exists())
+
+    def test_owned_fit_requires_initialization_tokenizer(self):
+        data = load_prepared(self.prepared, ("train", "validation"))
+        cfg = replace(load_config(self.config, {}), run_id=None, max_len=4)
+        original, changed = _tiny_tokenizer(), _tiny_tokenizer()
+        changed.truncation_side = "left"
+        self.assertEqual(original.get_vocab(), changed.get_vocab())
+        self.assertEqual(("right", "right"), (original.padding_side, changed.padding_side))
+        text = get_split(data, "train")[0].text
+        options = {"max_length": cfg.max_len, "truncation": True}
+        self.assertNotEqual(original(text, **options)["input_ids"], changed(text, **options)["input_ids"])
+
+        with TemporaryDirectory() as temp, offline_model():
+            run = create_run(
+                cfg, data.manifest, run_dir=Path(temp) / "owned",
+                initialization={"kind": "random", "tokenizer_sha256": tokenizer_sha256(original)},
+            )
+            model = build_detector(cfg, self.backbone, None)
+            with patch("src.train._fit_run", side_effect=AssertionError("training started")):
+                with self.assertRaisesRegex(ValueError, "tokenizer.*owning run initialization"):
+                    fit(model, data, cfg, run, tokenizer=changed)
+            self.assertFalse((run / "last.pt").exists())
+            result = fit(model, data, cfg, run, tokenizer=original)
+            self.assertTrue(result.last_checkpoint.is_file())
+
+    def test_selected_checkpoint_tokenizer_must_match_owner(self):
+        data = load_prepared(self.prepared, ("train", "validation"))
+        cfg = replace(load_config(self.config, {}), run_id=None, max_len=4)
+        original, changed = _tiny_tokenizer(), _tiny_tokenizer()
+        changed.truncation_side = "left"
+        with TemporaryDirectory() as temp, offline_model():
+            scratch = Path(temp)
+            result = run_train(
+                cfg, data, scratch / "owned", tokenizer=original,
+                backbone_config=self.backbone, allow_random_init=True,
+            )
+            checkpoint = torch.load(result.last_checkpoint, map_location="cpu", weights_only=True)
+            self.assertEqual(tokenizer_sha256(original), checkpoint["identity"]["tokenizer_sha256"])
+            checkpoint["identity"]["tokenizer_sha256"] = tokenizer_sha256(changed)
+
+            with self.subTest(stage="export"):
+                stale = scratch / "export" / result.run_dir.name
+                shutil.copytree(result.run_dir, stale)
+                stale_result = replace(
+                    result, run_dir=stale, best_checkpoint=stale / result.best_checkpoint.name,
+                    last_checkpoint=stale / result.last_checkpoint.name,
+                )
+                torch.save(checkpoint, stale_result.last_checkpoint)
+                with self.assertRaisesRegex(ValueError, "checkpoint tokenizer.*owning run initialization"):
+                    freeze_model_bundle(cfg, data, stale_result, tokenizer=original)
+                self.assertFalse((stale / "model").exists())
+
+            with self.subTest(stage="completion"):
+                bundle = freeze_model_bundle(cfg, data, result, tokenizer=original)
+                self.assertEqual("complete", verify_training_completion(result.run_dir)["status"])
+                torch.save(checkpoint, result.last_checkpoint)
+                protocol_path = bundle.root / "protocol.json"
+                protocol = self.read_json(protocol_path)
+                completion = protocol["training_completion"]
+                completion["artifacts"]["last_checkpoint_sha256"] = _file_sha256(result.last_checkpoint)
+                write_json_atomic(protocol_path, protocol)
+                manifest_path = bundle.root / "manifest.json"
+                manifest = self.read_json(manifest_path)
+                manifest["files"]["protocol.json"] = _file_sha256(protocol_path)
+                write_json_atomic(manifest_path, manifest)
+                with self.assertRaisesRegex(ValueError, "checkpoint tokenizer.*owning run initialization"):
+                    verify_training_completion(result.run_dir)
 
     def test_cli_training_checks_preparation_config_without_holdout_shards(self):
         prepared = self.root / "training-only"

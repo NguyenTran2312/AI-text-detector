@@ -196,7 +196,8 @@ Triển khai tuần tự trên worktree `codex/detector-pipeline`. Bảng ghi co
 | T6 | `81f5b15`, `56b397e` | Đã duyệt. 48 test offline đến mốc T6. Năm lệnh, bundle di động, và checkpoint thuộc đúng run. |
 | T7 | `9a01707`, `5be3ded` | Đã duyệt. 56 test ở commit đầu, 24 test của các suite bị ảnh hưởng sau sửa. Baseline sparse/frozen, shortlist và protocol đã đăng ký. |
 | T8 | `1f45f33`, `d0854e6` | Đã duyệt. Kiểm tra completion theo bước, tái tính báo cáo và xác minh hash cha khi kiểm tra train và evaluate. Đã xử lý các điểm hoãn từ T2/T5/T6/T7 và áp dụng giới hạn 10.000 đặc trưng của E1. Bản sửa pass 35 test liên quan. Kiểm tra độc lập toàn bộ suite tại `d0854e6` pass 71/71 test offline CPU trong 48,109 giây, mã thoát 0. |
-| Sửa sau review toàn nhánh | Bản sửa hiện tại | Đã xử lý 2 điểm Important về ràng buộc tập train và audit khi đánh giá lặp, cùng 2 điểm Minor về cấu hình số của encoder và trạng thái T8. Đang chờ review lại trong phạm vi các bản sửa. |
+| Sửa sau review toàn nhánh | `f45850a` | Đã duyệt cả 4 điểm. Bản sửa ràng buộc split train, audit đánh giá lặp, cấu hình số của encoder và trạng thái T8. Suite offline CPU pass 78/78 test trong 50,491 giây, mã thoát 0. |
+| Ràng buộc tokenizer của run | Bản sửa hiện tại | Đã sửa điểm Important có từ trước do review lại phát hiện. Kiểm tra fingerprint tokenizer của run khi fit, export và xác minh hoàn thành. Đang chờ review trong phạm vi sửa này. |
 
 Các kiểm tra dùng dữ liệu tổng hợp và mô hình nhỏ cục bộ trên Windows x64, CPython 3.14.10 và PyTorch CPU. E0–E3 và E5 vẫn chờ đầu vào được duyệt. E4 còn phụ thuộc trainer DANN và pool adaptation hợp lệ. CUDA và render Matplotlib chưa được kiểm chứng.
 
@@ -212,6 +213,7 @@ Các kiểm tra dùng dữ liệu tổng hợp và mô hình nhỏ cục bộ tr
 
 - Vòng sửa toàn nhánh dùng chung bộ kiểm tra train/validation cho CLI, managed fit và runner đăng ký. Cấu hình phân bổ phải khớp, kể cả khi không khai báo tùy chọn phân bổ. Có thể bỏ đường dẫn và giữ seed huấn luyện độc lập với seed đã phân bổ. Khai báo đường dẫn thì các giá trị phải khớp manifest. `fit` độc lập vẫn dành cho trường hợp không có metadata managed.
 - Audit trong cùng thư mục nhận diện các lần đánh giá lại đúng tập theo hash của ID, văn bản và nhãn. Với sự kiện cũ thiếu văn bản, chỉ có thể đối chiếu hash split chính xác. Hash split chính xác vẫn dùng để xác minh protocol và bằng chứng hoàn thành.
+- Một ngoại lệ giới hạn cho quy trình một vòng sửa cuối được dùng để xử lý lỗi tokenizer đã xác nhận. Tính nhất quán giữa train và inference nằm trong mục tiêu được duyệt. Chi phí là thêm một lượt sửa và review riêng. Một run có initialization đã ghi phải dùng cùng tokenizer khi fit và export. Bước xác minh hoàn thành cũng kiểm tra fingerprint trong checkpoint. `fit` độc lập không có initialization giữ hợp đồng hiện có.
 
 ### Phạm vi đã chốt sau review toàn nhánh
 
