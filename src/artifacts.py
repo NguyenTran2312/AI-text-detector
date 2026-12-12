@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
@@ -19,11 +20,14 @@ from configs.config import validate_config
 from src.contracts import PipelineConfig
 
 if TYPE_CHECKING:
+    import torch
+
     from src.model import DANN_TextDetector
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUN_MANIFEST_NAME = "run_manifest.json"
 _DETECTOR_SCHEMA_VERSION = 1
+_TRAINING_SCHEMA_VERSION = 1
 
 
 def write_json_atomic(path: Path, payload: dict) -> None:
@@ -73,17 +77,99 @@ def load_detector(path: Path) -> DANN_TextDetector:
 
     from src.model import build_detector
 
-    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("schema_version") != _DETECTOR_SCHEMA_VERSION:
-        raise ValueError("unsupported detector artifact schema")
+    payload = _read_detector(path)
     description = payload["model"]
     cfg = PipelineConfig(**description["detector_config"])
     with torch.device("cpu"):
         detector = build_detector(cfg, description["backbone_config"], initial_weights=None)
-    detector.load_state_dict(payload["state_dict"], strict=True)
-    if cfg.use_dann:
-        detector.update_alpha(payload["grl_alpha"])
+    _restore_detector_state(detector, payload)
     return detector.eval()
+
+
+def _read_detector(path: Path) -> dict:
+    import torch
+
+    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or payload.get("schema_version") != _DETECTOR_SCHEMA_VERSION:
+        raise ValueError("unsupported detector artifact schema")
+    return payload
+
+
+def _restore_detector_state(detector: DANN_TextDetector, payload: dict) -> None:
+    detector.load_state_dict(payload["state_dict"], strict=True)
+    if detector.use_dann:
+        detector.update_alpha(payload["grl_alpha"])
+
+
+def restore_training(path: Path, model: torch.nn.Module, expected_identity: dict) -> dict:
+    """Load an epoch-boundary state on CPU and restore its model weights strictly."""
+    import torch
+
+    path = Path(path)
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(state, dict) or state.get("artifact_type") != "training" or (
+        state.get("schema_version") != _TRAINING_SCHEMA_VERSION
+    ):
+        raise ValueError("unsupported training checkpoint schema")
+    if state.get("identity") != expected_identity:
+        raise ValueError("training identity mismatch")
+    _verify_training_best(path.parent, state["best_checkpoint"], state["best_epoch"])
+    model.load_state_dict(state["model_state"], strict=True)
+    return state
+
+
+def _save_training(path: Path, state: dict) -> None:
+    import torch
+
+    payload = {"schema_version": _TRAINING_SCHEMA_VERSION, "artifact_type": "training", **state}
+    _write_atomic(path, lambda stream: torch.save(payload, stream))
+
+
+def _best_checkpoint_name(epoch: int) -> str:
+    return f"best-epoch-{epoch:04d}.pt"
+
+
+def _verify_training_best(run_dir: Path, identity: dict, epoch: int) -> Path:
+    name = _best_checkpoint_name(epoch)
+    if identity["name"] != name:
+        raise ValueError("best checkpoint name does not match the selected epoch")
+    path = run_dir / name
+    if path.is_symlink():
+        raise ValueError("best checkpoint must be a file in the run directory")
+    if not path.is_file():
+        raise ValueError(f"best checkpoint is missing: {path}")
+    if _file_sha256(path) != identity["sha256"]:
+        raise ValueError(f"best checkpoint hash mismatch: {path}")
+    return path
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+@contextmanager
+def _training_lock(run_dir: Path):
+    """Serialize writes to a run while allowing resume after a process exits."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with (run_dir / ".training.lock").open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise RuntimeError(f"could not acquire the training lock for {run_dir}") from error
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise RuntimeError(f"could not acquire the training lock for {run_dir}") from error
+        # Closing the handle releases the lock on success, failure, and process exit.
+        yield
 
 
 def create_run(cfg: PipelineConfig, data_manifest: dict) -> Path:
