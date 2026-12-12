@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from configs.config import CFG
 from src.dataset import make_loaders, TextDetectionDataset, InferenceDataset
-from src.model import DANN_TextDetector
+from src.model import load_pretrained_detector
 from src.train import (
     ckpt_path, save_checkpoint, load_checkpoint,
     train_one_epoch, evaluate,
@@ -238,7 +238,7 @@ def run_single(
     """
     Thực hiện một ablation run hoàn chỉnh theo các bước:
       1. Tạo DataLoaders từ datasets
-      2. Khởi tạo model (DANN_TextDetector với backbone và config tương ứng)
+      2. Khởi tạo model với backbone và config tương ứng
       3. Training loop qua CFG.EPOCHS epoch với early stopping
       4. Load best checkpoint và evaluate trên dev + test có nhãn
       5. Tạo file submission cho test không nhãn
@@ -260,12 +260,10 @@ def run_single(
     )
 
     # ── Bước 2: Khởi tạo model ───────────────────────────────────────────────
-    model = DANN_TextDetector(
+    model = load_pretrained_detector(
         model_name=run_cfg.model_name,
-        num_classes=CFG.NUM_CLASSES,
-        num_domains=CFG.NUM_DOMAINS,
         dropout=run_cfg.dropout,
-        use_lora=True,
+        allow_download=True,
         use_dann=run_cfg.use_dann,
     ).to(device)
 
@@ -373,9 +371,11 @@ def run_single(
         _ckpt = ckpt_path(run_id, "final")
         if os.path.exists(_ckpt):
             # Tạo model mới để error analysis (tránh conflict state)
-            _model_ea = DANN_TextDetector(
-                run_cfg.model_name, CFG.NUM_CLASSES, CFG.NUM_DOMAINS,
-                dropout=run_cfg.dropout, use_lora=True, use_dann=run_cfg.use_dann
+            _model_ea = load_pretrained_detector(
+                run_cfg.model_name,
+                dropout=run_cfg.dropout,
+                allow_download=True,
+                use_dann=run_cfg.use_dann,
             ).to(device)
             load_checkpoint(_ckpt, _model_ea)
             run_error_analysis(

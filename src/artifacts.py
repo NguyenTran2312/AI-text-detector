@@ -1,5 +1,8 @@
-"""Write strict JSON artifacts and capture the inputs that identify an offline run."""
+"""Write run provenance and portable detector artifacts."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
@@ -10,20 +13,29 @@ from pathlib import Path
 import platform
 import subprocess
 import tempfile
+from typing import BinaryIO, TYPE_CHECKING
 
 from configs.config import validate_config
 from src.contracts import PipelineConfig
 
+if TYPE_CHECKING:
+    from src.model import DANN_TextDetector
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUN_MANIFEST_NAME = "run_manifest.json"
+_DETECTOR_SCHEMA_VERSION = 1
 
 
 def write_json_atomic(path: Path, payload: dict) -> None:
     """Replace a JSON file only after its complete, strict representation is written."""
-    path = Path(path)
     content = (json.dumps(payload, allow_nan=False, ensure_ascii=False, indent=2) + "\n").encode(
         "utf-8"
     )
+    _write_atomic(path, lambda stream: stream.write(content))
+
+
+def _write_atomic(path: Path, write: Callable[[BinaryIO], object]) -> None:
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
     try:
@@ -31,13 +43,47 @@ def write_json_atomic(path: Path, payload: dict) -> None:
             mode="wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
         ) as temporary:
             temporary_path = Path(temporary.name)
-            temporary.write(content)
+            write(temporary)
             temporary.flush()
             os.fsync(temporary.fileno())
         os.replace(temporary_path, path)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+
+def save_detector(path: Path, model: DANN_TextDetector) -> None:
+    """Atomically save the complete detector, including frozen weights and outer heads."""
+    import torch
+
+    from src.model import describe_model
+
+    payload = {
+        "schema_version": _DETECTOR_SCHEMA_VERSION,
+        "model": describe_model(model),
+        "state_dict": model.state_dict(),
+        "grl_alpha": model.grl.alpha if model.use_dann else None,
+    }
+    _write_atomic(path, lambda stream: torch.save(payload, stream))
+
+
+def load_detector(path: Path) -> DANN_TextDetector:
+    """Restore a detector on CPU in eval mode using only the given file."""
+    import torch
+
+    from src.model import build_detector
+
+    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or payload.get("schema_version") != _DETECTOR_SCHEMA_VERSION:
+        raise ValueError("unsupported detector artifact schema")
+    description = payload["model"]
+    cfg = PipelineConfig(**description["detector_config"])
+    with torch.device("cpu"):
+        detector = build_detector(cfg, description["backbone_config"], initial_weights=None)
+    detector.load_state_dict(payload["state_dict"], strict=True)
+    if cfg.use_dann:
+        detector.update_alpha(payload["grl_alpha"])
+    return detector.eval()
 
 
 def create_run(cfg: PipelineConfig, data_manifest: dict) -> Path:
