@@ -1,68 +1,44 @@
-# -*- coding: utf-8 -*-
-# notebooks/data_augmentation.py
-# ==============================================================================
-# Data Augmentation Pipeline
-# Mục tiêu: Tạo thêm dữ liệu để mở rộng tập train
-#
-# Nguồn dữ liệu:
-#   [A] Human reviews: PeerRead (GitHub — không cần HuggingFace token)
-#   [B] Machine reviews: Groq API (llama3-70b-8192) với 3 persona khác nhau
-#
-# Output: merged vào cleaned_text_data.jsonl cùng với tập train gốc
-# ==============================================================================
+"""Prepare local augmented inputs and retain optional exploratory collection helpers."""
 
-import os
-import re
-import sys
-import json
+from __future__ import annotations
+
 import glob
-import time
+import json
+import os
+from pathlib import Path
 import random
-import warnings
-warnings.filterwarnings("ignore")
+import re
+import subprocess
+import time
 
-import numpy as np
-import pandas as pd
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import seaborn as sns
-from tqdm.auto import tqdm
+from src.contracts import PipelineConfig, PreparedData
+from src.data import prepare_data
 
-# ── Install nếu chạy trên Colab ──────────────────────────────────────────────
-try:
-    from groq import Groq
-except ImportError:
-    os.system("pip install groq -qq")
-    from groq import Groq
-
-# ── Paths & Config ────────────────────────────────────────────────────────────
-TRAIN_PATH     = "/content/SubtaskA/subtaskA_train_monolingual.jsonl"
-PEERREAD_DIR   = "/content/PeerRead"
-OUTPUT_PATH    = "/content/drive/MyDrive/cleaned_text_data.jsonl"
-PLOT_DIR       = "/content/drive/MyDrive/augmentation_plots"
-os.makedirs(PLOT_DIR, exist_ok=True)
-
-SEED               = 42
-MAX_HUMAN_SAMPLES  = 500        # Số mẫu human từ PeerRead
-MAX_WORDS_PER_TEXT = 1500       # Giới hạn độ dài
-MIN_WORDS_PER_TEXT = 50         # Loại bỏ text quá ngắn
-GROQ_MODEL         = "llama3-70b-8192"
-GROQ_MAX_TOKENS    = 800
-API_DELAY_SEC      = 0.6        # Tránh rate limit
-
-random.seed(SEED)
-np.random.seed(SEED)
+PEERREAD_DIR = "/content/PeerRead"
+PLOT_DIR = Path("/content/drive/MyDrive/augmentation_plots")
+SEED = 42
+MAX_HUMAN_SAMPLES = 500
+MAX_WORDS_PER_TEXT = 1500
+MIN_WORDS_PER_TEXT = 50
+GROQ_MODEL = "llama3-70b-8192"
+GROQ_MAX_TOKENS = 800
+API_DELAY_SEC = 0.6
 
 
-# ==============================================================================
-# SECTION A — HUMAN DATA từ PeerRead
-# ==============================================================================
+def prepare_augmented_data(inputs: dict[str, Path], cfg: PipelineConfig) -> PreparedData:
+    """Prepare local role files with supplied IDs and source metadata.
+
+    Candidate generation and review are separate exploratory steps. The input
+    corpus retains its supplied IDs and original document or prompt links.
+    """
+    return prepare_data(inputs, cfg)
+
+
 def clone_peerread():
     """Clone PeerRead từ GitHub nếu chưa có."""
     if not os.path.exists(PEERREAD_DIR):
         print("Cloning PeerRead from GitHub...")
-        os.system("git clone https://github.com/allenai/PeerRead.git /content/PeerRead")
+        subprocess.run(["git", "clone", "https://github.com/allenai/PeerRead.git", PEERREAD_DIR], check=True)
     else:
         print("PeerRead đã tồn tại, bỏ qua clone.")
 
@@ -73,6 +49,8 @@ def extract_human_reviews() -> pd.DataFrame:
     Cấu trúc: PeerRead/data/{conference}/{split}/reviews/*.json
     Mỗi file JSON chứa field 'reviews' là list các dict có key 'comments'.
     """
+    import pandas as pd
+
     print("\n--- [A] Trích xuất Human Reviews từ PeerRead ---")
 
     review_files = glob.glob(os.path.join(PEERREAD_DIR, "data", "*", "*", "reviews", "*.json"))
@@ -102,7 +80,7 @@ def extract_human_reviews() -> pd.DataFrame:
 
     # Lấy ngẫu nhiên MAX_HUMAN_SAMPLES mẫu
     if len(reviews) > MAX_HUMAN_SAMPLES:
-        reviews = random.sample(reviews, MAX_HUMAN_SAMPLES)
+        reviews = random.Random(SEED).sample(reviews, MAX_HUMAN_SAMPLES)
 
     df_human = pd.DataFrame({
         "text"  : reviews,
@@ -190,13 +168,16 @@ def generate_machine_reviews(abstracts: list, client, n_per_persona: int) -> pd.
     Sinh AI reviews từ Groq API với 3 persona.
     Trả về DataFrame với columns: text, label, source, model.
     """
+    import pandas as pd
+    from tqdm.auto import tqdm
+
     print(f"\n--- [B] Sinh Machine Reviews qua Groq API ---")
     print(f"  Persona: {[p['label'] for p in REVIEWER_PERSONAS]}")
     print(f"  Mỗi persona: {n_per_persona} mẫu → tổng {n_per_persona * len(REVIEWER_PERSONAS)} mẫu")
 
     machine_data = []
     abstract_pool = abstracts.copy()
-    random.shuffle(abstract_pool)
+    random.Random(SEED).shuffle(abstract_pool)
     abs_idx = 0
 
     for persona in REVIEWER_PERSONAS:
@@ -270,47 +251,16 @@ def extract_abstracts_from_peerread() -> list:
     return abstracts
 
 
-# ==============================================================================
-# SECTION C — MERGE & VALIDATE
-# ==============================================================================
-def merge_datasets(df_train_orig, df_human, df_machine) -> pd.DataFrame:
-    """Gộp tất cả dữ liệu, loại bỏ duplicate, kiểm tra chất lượng."""
-    print("\n--- [C] Merge & Validate ---")
-
-    combined = pd.concat([df_train_orig, df_human, df_machine], ignore_index=True)
-    print(f"  Trước dedup: {len(combined):,}")
-
-    # Loại bỏ duplicate theo text (giữ first)
-    combined = combined.drop_duplicates(subset="text").reset_index(drop=True)
-    print(f"  Sau  dedup : {len(combined):,}")
-
-    # Loại bỏ text quá ngắn
-    combined["word_count"] = combined["text"].str.split().str.len()
-    combined = combined[combined["word_count"] >= MIN_WORDS_PER_TEXT].reset_index(drop=True)
-    print(f"  Sau  length filter: {len(combined):,}")
-
-    # Label distribution
-    print("\n  Label distribution:")
-    print(combined["label"].value_counts().to_frame("count").assign(
-        pct=lambda x: (x["count"] / len(combined) * 100).round(1)
-    ))
-
-    print("\n  Source distribution:")
-    print(combined.groupby(["source", "label"]).size().unstack(fill_value=0))
-
-    return combined
-
-
 def plot_augmentation_summary(df_before, df_after):
     """So sánh phân phối trước và sau augmentation."""
+    import matplotlib
+    import numpy as np
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
     fig.suptitle("Data Augmentation — Trước vs Sau", fontsize=13, fontweight="bold")
-
-    # Label distribution
-    for ax, data, title in zip(
-        [axes[0], None], [df_before, df_after], ["Trước (train gốc)", "Sau (train + augmented)"]
-    ):
-        pass
 
     # Side-by-side label count
     labels_before = df_before["label"].value_counts().sort_index()
@@ -338,8 +288,8 @@ def plot_augmentation_summary(df_before, df_after):
     axes[1].grid(axis="y", alpha=0.3)
 
     # Word count distribution before vs after (machine only)
-    df_before["word_count"] = df_before["text"].str.split().str.len()
-    df_after["word_count"]  = df_after["text"].str.split().str.len()
+    df_before = df_before.assign(word_count=df_before["text"].str.split().str.len())
+    df_after = df_after.assign(word_count=df_after["text"].str.split().str.len())
     for df, label, color in [
         (df_before[df_before["label"]==1], "Machine (trước)", "#F44336"),
         (df_after[df_after["label"]==1],   "Machine (sau)",   "#FF9800"),
@@ -351,113 +301,8 @@ def plot_augmentation_summary(df_before, df_after):
     axes[2].legend(); axes[2].grid(alpha=0.3)
 
     plt.tight_layout()
-    out = os.path.join(PLOT_DIR, "augmentation_summary.png")
+    PLOT_DIR.mkdir(parents=True, exist_ok=True)
+    out = PLOT_DIR / "augmentation_summary.png"
     plt.savefig(out, dpi=150, bbox_inches="tight")
     plt.close()
     print(f"[PLOT] {out}")
-
-
-# ==============================================================================
-# SECTION D — TEXT CLEANING (dùng lại từ EDA)
-# ==============================================================================
-def clean_text(text: str) -> str:
-    text = str(text)
-    trunc_kws = ["References", "External links", "See also", "Further reading", "Bibliography"]
-    trunc_pat = r"^\s*[=\-#*]*\s*(?:" + "|".join(re.escape(k) for k in trunc_kws) + r")\b"
-    m = re.search(trunc_pat, text, flags=re.IGNORECASE | re.MULTILINE)
-    if m:
-        text = text[:m.start()]
-    line_kws = ["Edit:", "ETA:", "TL;DR", "Tips:", "Warnings:", "Notes:"]
-    line_pat = r"^\s*(?:" + "|".join(re.escape(k) for k in line_kws) + r").*$"
-    text = re.sub(line_pat, "", text, flags=re.IGNORECASE | re.MULTILINE)
-    text = re.sub(r"styleborderleftpx[^\s]*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r'style\s*=\s*"[^"]*"',    "", text, flags=re.IGNORECASE)
-    text = re.sub(r"style\s*=\s*'[^']*'",    "", text, flags=re.IGNORECASE)
-    text = re.sub(r"<[^>]+>",                "", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    return text.strip()
-
-
-def deep_clean_ai_review(text: str) -> str:
-    """Dọn dẹp sâu cho văn bản do AI sinh — loại boilerplate và placeholder."""
-    patterns = [
-        r"(?i)(I must say,\s*)?(I am|I'm)\s*(underwhelmed|astonished|surprised)[^\.]*\.\s*",
-        r"(?i)(Paper Title|Authors):\s*\[Insert.*?\].*\n*",
-        r"\[Insert.*?\]",
-        r"(?i)^(Summary|Overall Assessment|Overall Impression|Strengths|"
-        r"Weaknesses and Suggestions for Improvement|Weaknesses and Suggestions|"
-        r"Minor Comments|Conclusion|Recommendation|Specific Comments|"
-        r"Actionable Suggestions):\s*\n*",
-        r"\bPeer Review\b",
-        r"^[ \t]*(?:\d+\.|\*|\-)\s*(?:[^:\n]+:\s*)?",
-    ]
-    text = str(text)
-    for p in patterns:
-        text = re.sub(p, "", text, flags=re.IGNORECASE | re.MULTILINE)
-    last = max(text.rfind("."), text.rfind("!"), text.rfind("?"))
-    if last > 0:
-        text = text[:last + 1]
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
-# ==============================================================================
-# MAIN
-# ==============================================================================
-def main():
-    # ── Bước 1: Clone PeerRead ────────────────────────────────────────────────
-    clone_peerread()
-
-    # ── Bước 2: Load tập train gốc ───────────────────────────────────────────
-    print("\nLoading original train set...")
-    df_train = pd.read_json(TRAIN_PATH, lines=True)
-    df_train = df_train.drop(columns=["id"], errors="ignore")
-    df_train["text"] = df_train["text"].apply(clean_text)
-    df_train = df_train[df_train["text"].str.split().str.len() >= MIN_WORDS_PER_TEXT]
-    print(f"  Train gốc: {len(df_train):,} mẫu")
-
-    # ── Bước 3: Human data từ PeerRead ───────────────────────────────────────
-    df_human = extract_human_reviews()
-    df_human["text"] = df_human["text"].apply(clean_text)
-
-    # ── Bước 4: Machine data từ Groq API ─────────────────────────────────────
-    GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-    if not GROQ_API_KEY:
-        print("\n[WARN] GROQ_API_KEY không tìm thấy.")
-        print("  Colab: Secrets → GROQ_API_KEY")
-        print("  Kaggle: Add-ons → Secrets → GROQ_API_KEY")
-        print("  Bỏ qua bước sinh machine data.\n")
-        df_machine = pd.DataFrame(columns=["text","label","source","model"])
-    else:
-        client    = Groq(api_key=GROQ_API_KEY)
-        abstracts = extract_abstracts_from_peerread()
-
-        # Số mẫu mỗi persona = human_samples / 3 để balance
-        n_per_persona = max(1, len(df_human) // len(REVIEWER_PERSONAS))
-        df_machine = generate_machine_reviews(abstracts, client, n_per_persona)
-        df_machine["text"] = df_machine["text"].apply(deep_clean_ai_review)
-
-    # ── Bước 5: Merge & Validate ──────────────────────────────────────────────
-    df_combined = merge_datasets(df_train, df_human, df_machine)
-
-    # ── Bước 6: Plot summary ──────────────────────────────────────────────────
-    plot_augmentation_summary(df_train, df_combined)
-
-    # ── Bước 7: Lưu output ───────────────────────────────────────────────────
-    cols = ["text", "label", "source", "model"]
-    # Đảm bảo cột model tồn tại
-    if "model" not in df_combined.columns:
-        df_combined["model"] = "unknown"
-
-    df_combined[cols].to_json(
-        OUTPUT_PATH, orient="records", lines=True, force_ascii=False
-    )
-    print(f"\n[SAVED] {OUTPUT_PATH}")
-    print(f"  Tổng mẫu: {len(df_combined):,}")
-    print(f"  Label 0 (Human)  : {(df_combined['label']==0).sum():,}")
-    print(f"  Label 1 (Machine): {(df_combined['label']==1).sum():,}")
-
-
-if __name__ == "__main__":
-    main()

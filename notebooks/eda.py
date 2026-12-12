@@ -1,101 +1,69 @@
-# -*- coding: utf-8 -*-
-# notebooks/eda.py
-# ==============================================================================
-# EDA — Exploratory Data Analysis + Baseline ML Models
-# Mục tiêu:
-#   1. Phân tích phân phối dữ liệu (label, source, model, text length)
-#   2. N-gram analysis (bigram, trigram) human vs machine
-#   3. Text cleaning pipeline
-#   4. Baseline ML: TF-IDF + Logistic Regression + LightGBM
-#   5. Error analysis baseline + kết luận tại sao cần Deep Learning
-# ==============================================================================
+"""Explore prepared records from local files."""
 
-import os
-import re
-import sys
-import string
-import warnings
-warnings.filterwarnings("ignore")
+from __future__ import annotations
 
-import numpy as np
-import pandas as pd
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
-import seaborn as sns
 from collections import Counter
+from dataclasses import asdict
+from pathlib import Path
+import re
+import string
+import sys
 
-import nltk
-from nltk.corpus import stopwords
-from nltk.tokenize import word_tokenize
+if __name__ == "__main__" and __package__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sklearn.model_selection import train_test_split
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    classification_report, confusion_matrix,
-    f1_score, roc_curve, roc_auc_score,
-    precision_recall_curve, average_precision_score,
-)
-from lightgbm import LGBMClassifier
+from src.contracts import PipelineConfig, PreparedData, Record
+from src.data import get_split, prepare_data
 
-# ── NLTK downloads ────────────────────────────────────────────────────────────
-for pkg in ["punkt", "punkt_tab", "stopwords"]:
-    try:
-        nltk.data.find(f"tokenizers/{pkg}" if "punkt" in pkg else f"corpora/{pkg}")
-    except LookupError:
-        nltk.download(pkg, quiet=True)
-
-# ── Paths ─────────────────────────────────────────────────────────────────────
-TRAIN_PATH = "/content/SubtaskA/subtaskA_train_monolingual.jsonl"
-DEV_PATH   = "/content/SubtaskA/subtaskA_dev_monolingual.jsonl"
-PLOT_DIR   = "/content/drive/MyDrive/eda_plots"
-os.makedirs(PLOT_DIR, exist_ok=True)
-
+TRAIN_PATH = Path("/content/SubtaskA/subtaskA_train_monolingual.jsonl")
+DEV_PATH = Path("/content/SubtaskA/subtaskA_dev_monolingual.jsonl")
+PLOT_DIR = Path("/content/drive/MyDrive/eda_plots")
 SEED = 42
 
 
-# ==============================================================================
-# SECTION 1 — LOAD DATA
-# ==============================================================================
-def load_data():
-    df  = pd.read_json(TRAIN_PATH, lines=True)
-    dev = pd.read_json(DEV_PATH,   lines=True)
-
-    df  = df.drop(columns=["id"], errors="ignore")
-    dev = dev.drop(columns=["id"], errors="ignore")
-
-    # Thêm cột tiện ích
-    df["text_length"]  = df["text"].str.len()
-    df["word_count"]   = df["text"].str.split().str.len()
-    df["model_type"]   = df["model"].apply(lambda x: "human" if x == "human" else "machine")
-    df["split"]        = "train"
-
-    dev["text_length"] = dev["text"].str.len()
-    dev["word_count"]  = dev["text"].str.split().str.len()
-    dev["model_type"]  = dev["model"].apply(lambda x: "human" if x == "human" else "machine")
-    dev["split"]       = "dev"
-
-    print("=" * 60)
-    print("TRAIN SET")
-    print(f"  Tổng mẫu       : {len(df):,}")
-    print(f"  Columns        : {list(df.columns)}")
-    print(f"  Label dist     : {df['label'].value_counts().to_dict()}")
-    print(f"  Missing values : {df.isnull().sum().sum()}")
-    print(f"  Duplicate rows : {df.duplicated(subset='text').sum():,}")
-    print("\nDEV SET")
-    print(f"  Tổng mẫu       : {len(dev):,}")
-    print(f"  Label dist     : {dev['label'].value_counts().to_dict()}")
-    print("=" * 60)
-    return df, dev
+def prepare_eda(inputs: dict[str, Path], cfg: PipelineConfig) -> PreparedData:
+    """Use the shared recipe and expose the full lineage manifest to the notebook."""
+    return prepare_data(inputs, cfg)
 
 
-# ==============================================================================
-# SECTION 2 — EDA PLOTS
-# ==============================================================================
+def _plot_frame(records: tuple[Record, ...], role: str):
+    import pandas as pd
+
+    frame = pd.DataFrame((asdict(record) for record in records), columns=list(Record.__dataclass_fields__))
+    frame["text_length"] = frame["text"].str.len()
+    frame["word_count"] = frame["text"].str.split().str.len()
+    frame["model_type"] = frame["label"].map({0: "human", 1: "machine"})
+    frame["model"] = frame["generator"]
+    frame["split"] = role
+    return frame
+
+
+def load_data(train_path: Path = TRAIN_PATH, validation_path: Path = DEV_PATH):
+    """Return legacy plot frames while retaining original IDs and canonical groups."""
+    data = prepare_eda({"train": train_path, "validation": validation_path}, PipelineConfig())
+    return tuple(_plot_frame(get_split(data, role), role) for role in ("train", "validation"))
+
+
+def _pyplot():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    return plt
+
+
+def _save_plot(plt, filename):
+    PLOT_DIR.mkdir(parents=True, exist_ok=True)
+    plt.tight_layout()
+    plt.savefig(PLOT_DIR / filename, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
 def plot_label_distribution(df, dev):
     """Phân phối nhãn train vs dev."""
+    plt = _pyplot()
+
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     fig.suptitle("Label Distribution — Train vs Dev", fontsize=13, fontweight="bold")
 
@@ -111,14 +79,14 @@ def plot_label_distribution(df, dev):
         ax.set_ylim(0, max(counts.values) * 1.2)
         ax.grid(axis="y", alpha=0.3)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PLOT_DIR, "1_label_distribution.png"), dpi=150, bbox_inches="tight")
-    plt.close()
+    _save_plot(plt, "1_label_distribution.png")
     print("[PLOT] 1_label_distribution.png")
 
 
 def plot_source_distribution(df, dev):
     """Phân phối source × label cho train và dev."""
+    plt = _pyplot()
+
     fig, axes = plt.subplots(1, 2, figsize=(16, 6))
     fig.suptitle("Source Distribution by Label", fontsize=13, fontweight="bold")
 
@@ -133,14 +101,16 @@ def plot_source_distribution(df, dev):
         ax.legend(["Human (0)", "Machine (1)"])
         ax.grid(axis="y", alpha=0.3)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PLOT_DIR, "2_source_distribution.png"), dpi=150, bbox_inches="tight")
-    plt.close()
+    _save_plot(plt, "2_source_distribution.png")
     print("[PLOT] 2_source_distribution.png")
 
 
 def plot_model_distribution(df):
     """Phân phối AI model trong tập train."""
+    import seaborn as sns
+
+    plt = _pyplot()
+
     fig, axes = plt.subplots(1, 2, figsize=(16, 5))
     fig.suptitle("AI Model Distribution — Train Set", fontsize=13, fontweight="bold")
 
@@ -164,14 +134,17 @@ def plot_model_distribution(df):
     axes[1].set_ylabel("Model")
     axes[1].tick_params(axis="x", rotation=30)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PLOT_DIR, "3_model_distribution.png"), dpi=150, bbox_inches="tight")
-    plt.close()
+    _save_plot(plt, "3_model_distribution.png")
     print("[PLOT] 3_model_distribution.png")
 
 
 def plot_text_length(df, dev):
     """Phân phối text length: violin + histogram + boxplot."""
+    from matplotlib import gridspec
+    import seaborn as sns
+
+    plt = _pyplot()
+
     fig = plt.figure(figsize=(18, 10))
     fig.suptitle("Text Length Analysis — Human vs Machine", fontsize=13, fontweight="bold")
     gs = gridspec.GridSpec(2, 3, figure=fig)
@@ -241,14 +214,16 @@ def plot_text_length(df, dev):
     table.scale(1, 1.6)
     ax6.set_title("Word Count Stats — Train", pad=20)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PLOT_DIR, "4_text_length.png"), dpi=150, bbox_inches="tight")
-    plt.close()
+    _save_plot(plt, "4_text_length.png")
     print("[PLOT] 4_text_length.png")
 
 
 def plot_ngrams(df, top_n: int = 20):
     """Top N bi-gram và tri-gram cho human vs machine."""
+    from nltk.corpus import stopwords
+    from nltk.tokenize import word_tokenize
+
+    plt = _pyplot()
     stop_words = set(stopwords.words("english"))
 
     def preprocess(text):
@@ -285,87 +260,19 @@ def plot_ngrams(df, top_n: int = 20):
             ax.set_xlabel("Count")
             ax.grid(axis="x", alpha=0.3)
 
-        plt.tight_layout()
         fname = f"5_{name.lower()}_comparison.png"
-        plt.savefig(os.path.join(PLOT_DIR, fname), dpi=150, bbox_inches="tight")
-        plt.close()
+        _save_plot(plt, fname)
         print(f"[PLOT] {fname}")
 
 
-# ==============================================================================
-# SECTION 3 — TEXT CLEANING
-# ==============================================================================
-def clean_text(text: str) -> str:
-    """
-    Pipeline làm sạch văn bản:
-      1. Truncation — cắt bỏ phần đuôi (References, See also, ...)
-      2. Line removal — xóa các dòng rác (Edit:, TL;DR, ...)
-      3. HTML/CSS stripping
-      4. Whitespace normalization
-    """
-    text = str(text)
-
-    # 1. Truncation
-    trunc_kws = ["References", "External links", "See also", "Further reading", "Bibliography"]
-    trunc_pat = r"^\s*[=\-#*]*\s*(?:" + "|".join(re.escape(k) for k in trunc_kws) + r")\b"
-    m = re.search(trunc_pat, text, flags=re.IGNORECASE | re.MULTILINE)
-    if m:
-        text = text[:m.start()]
-
-    # 2. Line removal
-    line_kws  = ["Edit:", "ETA:", "TL;DR", "Tips:", "Warnings:", "Notes:"]
-    line_pat  = r"^\s*(?:" + "|".join(re.escape(k) for k in line_kws) + r").*$"
-    text = re.sub(line_pat, "", text, flags=re.IGNORECASE | re.MULTILINE)
-
-    # 3. HTML/CSS
-    text = re.sub(r"styleborderleftpx[^\s]*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r'style\s*=\s*"[^"]*"',    "", text, flags=re.IGNORECASE)
-    text = re.sub(r"style\s*=\s*'[^']*'",    "", text, flags=re.IGNORECASE)
-    text = re.sub(r"<[^>]+>",                "", text)
-
-    # 4. Normalize whitespace
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"[ \t]+", " ",   text)
-
-    return text.strip()
-
-
-def apply_cleaning(df: pd.DataFrame) -> pd.DataFrame:
-    print("Applying text cleaning pipeline...")
-    df = df.copy()
-    df["text_raw"]  = df["text"]                        # Giữ lại bản gốc
-    df["text"]      = df["text"].apply(clean_text)
-    df["word_count_after"] = df["text"].str.split().str.len()
-
-    # Thống kê trước/sau
-    before = df["word_count"].mean()
-    after  = df["word_count_after"].mean()
-    print(f"  Word count trung bình: {before:.0f} → {after:.0f} (giảm {(before-after)/before*100:.1f}%)")
-    print(f"  Mẫu bị xóa hoàn toàn: {(df['text'].str.len() < 10).sum()}")
-
-    # Loại bỏ mẫu quá ngắn sau cleaning
-    df = df[df["text"].str.split().str.len() >= 10].reset_index(drop=True)
-    print(f"  Mẫu còn lại sau filtering: {len(df):,}")
-    return df
-
-
-def balance_dataset(df: pd.DataFrame) -> pd.DataFrame:
-    """Undersample class majority để cân bằng nhãn."""
-    counts = df["label"].value_counts()
-    print(f"\nTrước balancing: {counts.to_dict()}")
-    min_count = counts.min()
-    df_balanced = (df.groupby("label", group_keys=False)
-                     .apply(lambda x: x.sample(min_count, random_state=SEED)))
-    df_balanced = df_balanced.sample(frac=1, random_state=SEED).reset_index(drop=True)
-    print(f"Sau  balancing: {df_balanced['label'].value_counts().to_dict()}")
-    return df_balanced
-
-
-# ==============================================================================
-# SECTION 4 — BASELINE ML MODELS
-# ==============================================================================
 def run_baseline(df: pd.DataFrame):
-    """TF-IDF + Logistic Regression + LightGBM với full evaluation."""
+    """Run the historical exploratory row-split baseline on caller-supplied data."""
+
+    from lightgbm import LGBMClassifier
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import classification_report, f1_score, roc_auc_score
+    from sklearn.model_selection import train_test_split
 
     print("\n" + "="*60)
     print("BASELINE ML MODELS")
@@ -441,6 +348,11 @@ def run_baseline(df: pd.DataFrame):
 
 def _plot_baseline_results(results: dict, y_test):
     """Confusion matrix + ROC + PR curve cho cả 2 models."""
+    import numpy as np
+    import seaborn as sns
+    from sklearn.metrics import average_precision_score, confusion_matrix, precision_recall_curve, roc_curve
+
+    plt = _pyplot()
     n_models = len(results)
     fig, axes = plt.subplots(n_models, 3, figsize=(18, 6 * n_models))
     fig.suptitle("Baseline Model Evaluation", fontsize=14, fontweight="bold")
@@ -476,14 +388,17 @@ def _plot_baseline_results(results: dict, y_test):
         axrow[2].set_title(f"{name}\nPrecision-Recall Curve")
         axrow[2].legend(); axrow[2].grid(alpha=0.3)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PLOT_DIR, "6_baseline_evaluation.png"), dpi=150, bbox_inches="tight")
-    plt.close()
+    _save_plot(plt, "6_baseline_evaluation.png")
     print("[PLOT] 6_baseline_evaluation.png")
 
 
 def _error_analysis_baseline(X_test, y_test, y_pred, y_proba, model_name: str):
     """Phân tích mẫu lỗi + distribution plot."""
+    import numpy as np
+    import pandas as pd
+    from sklearn.metrics import f1_score
+
+    plt = _pyplot()
     err_df = pd.DataFrame({
         "text":       X_test.values,
         "true":       y_test.values,
@@ -562,72 +477,18 @@ def _error_analysis_baseline(X_test, y_test, y_pred, y_proba, model_name: str):
     lines2, labels2 = ax2b.get_legend_handles_labels()
     ax2.legend(lines1 + lines2, labels1 + labels2, loc="upper right", fontsize=8)
 
-    plt.tight_layout()
-    plt.savefig(os.path.join(PLOT_DIR, "7_error_analysis_baseline.png"), dpi=150, bbox_inches="tight")
-    plt.close()
+    _save_plot(plt, "7_error_analysis_baseline.png")
     print("[PLOT] 7_error_analysis_baseline.png")
 
 
-# ==============================================================================
-# SECTION 5 — CONCLUSION
-# ==============================================================================
-def print_conclusion():
-    print("\n" + "="*60)
-    print("KẾT LUẬN — TẠI SAO CẦN DEEP LEARNING?")
-    print("="*60)
-    print("""
-Baseline TF-IDF đã chạm giới hạn trần vì các lý do sau:
 
-1. TF-IDF xem văn bản là "túi từ" — không hiểu ngữ cảnh hay
-   thứ tự từ. Khi AI dùng tiếng lóng (doin', thinkin'), hoặc
-   khi human viết văn học thuật formal, TF-IDF bị đánh lừa.
-
-2. False Positive điển hình: Human viết trên Wikipedia/arxiv
-   với cấu trúc câu rất formal → TF-IDF nghĩ là AI.
-
-3. False Negative điển hình: AI bắt chước văn phong Reddit
-   với tiếng lóng và cấu trúc đơn giản → TF-IDF nghĩ là human.
-
-4. Domain shift (train → dev): TF-IDF không có cơ chế
-   adaptation, F1 drop rõ ràng khi domain thay đổi.
-
-→ Cần mô hình hiểu ngữ cảnh sâu (RoBERTa) + domain adaptation
-  (DANN) để vượt qua những hạn chế này.
-""")
-
-
-# ==============================================================================
-# MAIN
-# ==============================================================================
 def main():
-    print("Loading data...")
-    df, dev = load_data()
-
-    print("\n--- EDA Plots ---")
-    plot_label_distribution(df, dev)
-    plot_source_distribution(df, dev)
-    plot_model_distribution(df)
-    plot_text_length(df, dev)
-    plot_ngrams(df, top_n=20)
-
-    print("\n--- Text Cleaning ---")
-    df_clean = apply_cleaning(df)
-
-    print("\n--- Balancing Dataset ---")
-    df_balanced = balance_dataset(df_clean)
-
-    print("\n--- Baseline ML Models ---")
-    results, tfidf = run_baseline(df_balanced)
-
-    print_conclusion()
-
-    # Lưu cleaned + balanced data
-    out_path = "/content/drive/MyDrive/cleaned_text_data.jsonl"
-    cols_to_save = ["text", "label", "source", "model"]
-    df_balanced[cols_to_save].to_json(
-        out_path, orient="records", lines=True, force_ascii=False
-    )
-    print(f"\n[SAVED] {out_path} — {len(df_balanced):,} samples")
+    train, validation = load_data()
+    plot_label_distribution(train, validation)
+    plot_source_distribution(train, validation)
+    plot_model_distribution(train)
+    plot_text_length(train, validation)
+    plot_ngrams(train)
 
 
 if __name__ == "__main__":
