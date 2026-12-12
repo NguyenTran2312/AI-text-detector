@@ -197,7 +197,7 @@ Triển khai tuần tự trên worktree `codex/detector-pipeline`. Bảng ghi co
 | T7 | `9a01707`, `5be3ded` | Đã duyệt. 56 test ở commit đầu, 24 test của các suite bị ảnh hưởng sau sửa. Baseline sparse/frozen, shortlist và protocol đã đăng ký. |
 | T8 | `1f45f33`, `d0854e6` | Đã duyệt. Kiểm tra completion theo bước, tái tính báo cáo và xác minh hash cha khi kiểm tra train và evaluate. Đã xử lý các điểm hoãn từ T2/T5/T6/T7 và áp dụng giới hạn 10.000 đặc trưng của E1. Bản sửa pass 35 test liên quan. Kiểm tra độc lập toàn bộ suite tại `d0854e6` pass 71/71 test offline CPU trong 48,109 giây, mã thoát 0. |
 | Sửa sau review toàn nhánh | `f45850a` | Đã duyệt cả 4 điểm. Bản sửa ràng buộc split train, audit đánh giá lặp, cấu hình số của encoder và trạng thái T8. Suite offline CPU pass 78/78 test trong 50,491 giây, mã thoát 0. |
-| Ràng buộc tokenizer của run | Bản sửa hiện tại | Đã sửa điểm Important có từ trước do review lại phát hiện. Kiểm tra fingerprint tokenizer của run khi fit, export và xác minh hoàn thành. Đang chờ review trong phạm vi sửa này. |
+| Ràng buộc tokenizer của run | `9f50a39` | Đã duyệt. Fit, export và xác minh hoàn thành kiểm tra cùng fingerprint tokenizer. Hai regression pass; 54 test liên quan và toàn bộ 80/80 test offline CPU pass trên nội dung source cuối, mã thoát 0. |
 
 Các kiểm tra dùng dữ liệu tổng hợp và mô hình nhỏ cục bộ trên Windows x64, CPython 3.14.10 và PyTorch CPU. E0–E3 và E5 vẫn chờ đầu vào được duyệt. E4 còn phụ thuộc trainer DANN và pool adaptation hợp lệ. CUDA và render Matplotlib chưa được kiểm chứng.
 
@@ -223,3 +223,9 @@ Các kiểm tra dùng dữ liệu tổng hợp và mô hình nhỏ cục bộ tr
 - Phát hiện trùng gần dựa trên heuristic và ID gốc đã chuẩn hóa từ nguồn. Chứng nhận quan hệ ngữ nghĩa hoặc sự tương đương giữa trường nhóm khác loại cần bằng chứng bổ sung. Bootstrap theo nhóm cần bằng chứng lấy mẫu độc lập từ bên ngoài.
 - Audit đối chiếu lại đúng tập nội dung trong cùng thư mục. Đối chiếu giữa nhiều thư mục hoặc phát hiện trùng một phần cần phạm vi riêng. Kiểm tra toàn vẹn cục bộ dựa trên hash cha khi có artifact gốc. Xác thực/chữ ký, chứng thực giữa hệ thống, sửa artifact trong khi đọc và artifact thay thế nhất quán nằm ngoài phạm vi.
 - Duy trì bundle cũ tương thích cho chấm điểm, CLI calibration một model và kiểm tra hoàn thành riêng train/calibrate/evaluate. Tự động resume toàn bộ thực nghiệm đăng ký, cờ hoàn thành toàn bộ, push/merge và thực nghiệm thật cần công việc hoặc phê duyệt riêng.
+
+### Chốt bàn giao 2026-12-12
+
+T1–T8, review toàn nhánh và các scoped re-review đã hoàn tất; không còn finding Critical/Important mở trong phạm vi đã review. Bộ kiểm tra cuối tại source commit `9f50a39`: `python -B -m unittest discover -s tests -v`, 80/80 test offline CPU trong 56,293 giây, mã thoát 0. Việc cập nhật trạng thái tài liệu sau đó không đổi source hoặc môi trường.
+
+Giữ branch `codex/detector-pipeline`, worktree và nhật ký review cục bộ để kiểm tra lại; chưa merge/push. Checkout gốc được giữ nguyên. Các quyết định và giới hạn ở trên là lựa chọn triển khai, không phải yêu cầu mới của người dùng. Chi phí chính: môi trường khóa theo Windows/Python 3.14 CPU cần xác minh lại trên máy khác; managed config phải khớp allocation; audit chỉ nhận diện đúng cohort trong cùng thư mục; DANN và thí nghiệm thật vẫn có gate riêng.
