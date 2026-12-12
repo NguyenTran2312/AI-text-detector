@@ -256,6 +256,7 @@ def run_single(
     # ── Bước 1: Tạo DataLoaders ───────────────────────────────────────────────
     train_loader, val_loader, target_loader, dev_loader, test_loader, submit_loader = make_loaders(
         train_ds, val_ds, target_ds, dev_ds, test_ds, submit_ds, tokenizer, run_cfg.use_dev_x15,
+        batch_size=CFG.BATCH_SIZE,
     )
 
     # ── Bước 2: Khởi tạo model ───────────────────────────────────────────────

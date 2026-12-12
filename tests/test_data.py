@@ -164,6 +164,44 @@ class PreparationTests(unittest.TestCase):
             }))
 
 
+    def test_unscoped_claim_links_to_explicit_namespace(self):
+        train = self.write_rows("train", [{
+            "id": "train", "text": "First answer to the shared document", "label": 0,
+            "document_id": "shared", "source": "fixture", "license": "CC0", "version": "v1",
+        }])
+        final = self.write_rows("final_test", [{
+            "id": "final", "text": "An alternate response", "label": 1,
+            "document_id": "shared", "group_namespace": "fixture",
+            "source": "fixture", "license": "CC0", "version": "v1",
+        }])
+        data = prepare_data({"train": train, "final_test": final}, PipelineConfig())
+        self.assertEqual((), get_split(data, "train"))
+        self.assertEqual(("final",), data.split_ids["final_test"])
+        self.assertEqual("official_test_overlap", data.manifest["quarantine"][0]["reason"])
+        self.assertIsNone(data.manifest["quarantine"][0]["group_namespace"])
+        self.assertEqual("fixture", data.manifest["lineage"]["final"]["group_namespace"])
+
+    def test_explicit_adaptation_accepts_unlabeled_pooled_records(self):
+        pooled = self.write_rows("development", [
+            {"id": "t", "text": "A train document", "label": 0},
+            {"id": "v", "text": "A validation document", "label": 1},
+            {"id": "c", "text": "A calibration document", "label": 0},
+            {"id": "a", "text": "An adaptation document", "label": None},
+        ])
+        explicit = PipelineConfig(split_ids={
+            "train": ("t",), "validation": ("v",), "calibration": ("c",), "adaptation": ("a",),
+        })
+        data = prepare_data({"development": pooled}, explicit)
+        target = get_split(data, "adaptation")
+        self.assertEqual([("a", None)], [(record.id, record.label) for record in target])
+        self.assertEqual({}, data.manifest["rejection_counts"])
+
+        ratios = PipelineConfig(development_ratios={"train": .6, "validation": .2, "calibration": .2})
+        ratio_pooled = prepare_data({"development": pooled}, ratios)
+        self.assertEqual({"missing_label": 1}, ratio_pooled.manifest["rejection_counts"])
+        self.assertEqual((), get_split(ratio_pooled, "adaptation"))
+
+
     def test_rejected_rows_cannot_hide_an_official_overlap(self):
         train = self.write_rows("train", [
             {"id": "t", "text": "Other answer from the shared prompt", "label": 0, "prompt_id": "p"},
@@ -226,6 +264,41 @@ class DatasetTests(unittest.TestCase):
         target_batch = next(iter(make_loader(target, tokenizer, batch_size=2)))
         self.assertEqual([1, 1], target_batch["labels_domain"].tolist())
         self.assertNotIn("labels_class", target_batch)
+
+
+    def test_legacy_runner_forwards_configured_batch_size(self):
+        import ast
+        from types import SimpleNamespace
+
+        from src.dataset import make_loaders
+
+        class StopAtModelBoundary(Exception):
+            pass
+
+        observed = []
+
+        def capture_loaders(*args, **kwargs):
+            observed.extend(loader.batch_size for loader in make_loaders(*args, **kwargs))
+            raise StopAtModelBoundary
+
+        # Execute the production entry point without importing the historical runner's
+        # optional logging and plotting stack or reaching model construction.
+        path = Path(__file__).resolve().parents[1] / "ablation.py"
+        source = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "run_single")
+        namespace = {
+            "AblationConfig": object,
+            "CFG": SimpleNamespace(BATCH_SIZE=3),
+            "make_loaders": capture_loaders,
+            "seed_everything": lambda: None,
+            "print": lambda *args: None,
+        }
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
+        run_cfg = SimpleNamespace(run_id="fixture", model_name="fixture", description="fixture", use_dev_x15=True)
+        with self.assertRaises(StopAtModelBoundary):
+            namespace["run_single"](run_cfg, *([[0]] * 6), tokenizer=None)
+        self.assertEqual([3, 6, 3, 6, 6, 6], observed)
+
 
 
 class NotebookTests(unittest.TestCase):

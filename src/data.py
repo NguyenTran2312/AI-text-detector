@@ -22,12 +22,12 @@ _NEAR_MAX_BUCKET = 64
 _NEAR_MIN_SHINGLES = 4
 _NEAR_THRESHOLD = Fraction(4, 5)
 _RECIPE = {
-    "version": 1,
+    "version": 2,
     "model_text": "original nonblank Unicode text",
     "exact_key": "NFKC, casefold, collapse whitespace",
     "unicode_version": unicodedata.unidata_version,
     "group_fields": list(_GROUP_FIELDS),
-    "group_scope": "field and explicit group_namespace, global where scope is absent",
+    "group_scope": "same field and ID in matching namespaces; unscoped IDs link to every scope",
     "near_duplicates": {
         "unit": "whitespace word trigrams from the exact key",
         "min_distinct_trigrams": _NEAR_MIN_SHINGLES,
@@ -66,8 +66,9 @@ def prepare_data(inputs: dict[str, Path], cfg: PipelineConfig) -> PreparedData:
     if "development" in inputs and cfg.split_ids is None and cfg.development_ratios is None:
         raise ValueError("development input requires explicit split_ids or development_ratios")
 
-    rows, quarantine, input_manifest = _read_inputs(inputs)
-    explicit = _explicit_assignments(cfg, rows, quarantine, "final_test" in inputs)
+    explicit = {record_id: role for role, ids in (cfg.split_ids or {}).items() for record_id in ids}
+    rows, quarantine, input_manifest = _read_inputs(inputs, explicit)
+    _validate_explicit_assignments(explicit, cfg, rows, quarantine, "final_test" in inputs)
     components, id_conflicts, label_conflicts, near = _group_rows(rows)
     accepted_by_index, allocations, official_overlap = _allocate(
         rows, components, id_conflicts, label_conflicts, explicit, cfg, quarantine
@@ -161,7 +162,7 @@ def _identifier(value):
     return str(value) if type(value) is int else _nonblank_string(value)
 
 
-def _read_row(raw, origin):
+def _read_row(raw, origin, explicit):
     try:
         encoding = "utf-8-sig" if origin["line"] == 1 else "utf-8"
         row = json.loads(
@@ -175,6 +176,8 @@ def _read_row(raw, origin):
     record_id = _identifier(row.get("id"))
     text = _nonblank_string(row.get("text"))
     role = origin["input_role"]
+    if role == "development" and record_id is not None:
+        role = explicit.get(record_id, role)
     label = row.get("label")
     reason = None
     if record_id is None:
@@ -210,7 +213,7 @@ def _read_row(raw, origin):
     return _Row(record, exact_key, origin, group_keys, reason), reason
 
 
-def _read_inputs(inputs):
+def _read_inputs(inputs, explicit):
     rows, quarantine, manifest = [], [], {}
     for role, path in sorted(inputs.items()):
         raw_hash = sha256()
@@ -225,7 +228,7 @@ def _read_inputs(inputs):
                     "id": None,
                     "raw_sha256": sha256(raw).hexdigest(),
                 }
-                row, reason = _read_row(raw, origin)
+                row, reason = _read_row(raw, origin, explicit)
                 if role == "final_test" and reason is not None:
                     raise ValueError(f"final_test {path}:{line}: {reason}")
                 if row is not None:
@@ -250,10 +253,9 @@ def _known_values(rows, field):
     return sorted({row.origin[field] for row in rows if row.origin[field] is not None})
 
 
-def _explicit_assignments(cfg, rows, quarantine, has_official):
+def _validate_explicit_assignments(explicit, cfg, rows, quarantine, has_official):
     if cfg.split_ids is None:
-        return {}
-    explicit = {record_id: role for role, ids in cfg.split_ids.items() for record_id in ids}
+        return
     if has_official:
         actual = {row.record.id for row in rows if row.origin["input_role"] == "final_test"}
         requested = set(cfg.split_ids.get("final_test", actual))
@@ -263,7 +265,6 @@ def _explicit_assignments(cfg, rows, quarantine, has_official):
     unknown = explicit.keys() - supplied_ids
     if unknown:
         raise ValueError(f"explicit split_ids missing from inputs: {', '.join(sorted(unknown))}")
-    return explicit
 
 
 def _group_rows(rows):
@@ -287,6 +288,12 @@ def _group_rows(rows):
             by_exact[row.exact_key].append(index)
         for key in row.group_keys:
             union(index, by_group.setdefault(key, index))
+
+    for (field, namespace, value), index in by_group.items():
+        if namespace:
+            unscoped = by_group.get((field, "", value))
+            if unscoped is not None:
+                union(index, unscoped)
 
     id_conflicts = {}
     label_conflicts = set()
