@@ -1,0 +1,302 @@
+"""Run each experiment stage using its own prepared roles and frozen inputs."""
+
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from uuid import uuid4
+
+from configs.config import validate_config
+from src.artifacts import (
+    RUN_MANIFEST_NAME, _directory_lock, _file_sha256, _json_sha256, _verify_training_best,
+    create_run, publish_directory, read_json, write_json_atomic,
+)
+from src.contracts import ModelBundle, PipelineConfig, PreparedData, Record, SPLIT_ROLES, TrainingResult
+from src.data import get_split, prepare_data
+from src.inference import (
+    PROTOCOL, THRESHOLD, _score_encoder, attach_threshold, export_encoder_bundle,
+    get_threshold, load_bundle, require_output_outside_bundle,
+)
+
+_PREPARED_MANIFEST = "manifest.json"
+_ROLES = (*SPLIT_ROLES, "predict")
+TRAIN_ROLES = ("train", "validation", "adaptation")
+
+
+def run_prepare(cfg: PipelineConfig, output: Path) -> Path:
+    """Publish the canonical manifest and separate JSONL shards for the prepared roles."""
+    data = prepare_data(cfg.paths, cfg)
+    with publish_directory(output) as path:
+        files = {}
+        for role in data.split_ids:
+            shard = path / f"{role}.jsonl"
+            with shard.open("w", encoding="utf-8", newline="\n") as stream:
+                for row in get_split(data, role):
+                    stream.write(json.dumps(asdict(row), ensure_ascii=False, allow_nan=False) + "\n")
+            files[role] = _file_sha256(shard)
+        write_json_atomic(path / _PREPARED_MANIFEST, {
+            "schema_version": 1, "files": files, "data": data.manifest,
+        })
+    return Path(output).resolve()
+
+
+def load_prepared(root: Path, roles: tuple[str, ...]) -> PreparedData:
+    """Read the global identity and only the shards in the requested role set."""
+    root = Path(root).resolve()
+    if len(roles) != len(set(roles)) or set(roles) - set(_ROLES):
+        raise ValueError("prepared role request must contain distinct known roles")
+    stored = read_json(root / _PREPARED_MANIFEST)
+    manifest, files = stored.get("data"), stored.get("files")
+    if (
+        stored.get("schema_version") != 1 or not isinstance(manifest, dict)
+        or manifest.get("schema_version") != 1 or not isinstance(files, dict)
+        or not isinstance(manifest.get("split_hashes"), dict)
+        or files.keys() != manifest["split_hashes"].keys() or files.keys() - set(_ROLES)
+    ):
+        raise ValueError("invalid prepared data manifest")
+    records, split_ids = [], {}
+    for role in roles:
+        if role not in files:
+            continue
+        shard = root / f"{role}.jsonl"
+        if shard.is_symlink() or _file_sha256(shard) != files[role]:
+            raise ValueError(f"prepared shard hash mismatch: {role}")
+        with shard.open(encoding="utf-8") as stream:
+            rows = [json.loads(line) for line in stream]
+        if _json_sha256(rows) != manifest["split_hashes"][role]:
+            raise ValueError(f"prepared split hash mismatch: {role}")
+        records.extend(Record(**row) for row in rows)
+        split_ids[role] = tuple(row["id"] for row in rows)
+    return PreparedData(tuple(records), split_ids, manifest)
+
+
+def run_train(
+    cfg: PipelineConfig, data: PreparedData, run_dir: Path | None, resume_from: Path | None = None,
+    *, tokenizer, backbone_config: dict, initial_weights: Path | None = None,
+    allow_random_init: bool = False,
+) -> TrainingResult:
+    """Fit an encoder with explicit local inputs and an owned epoch-boundary checkpoint."""
+    import torch
+
+    from src.dataset import tokenizer_sha256
+    from src.model import build_detector
+    from src.train import fit
+
+    validate_config(cfg)
+    if cfg.use_dann:
+        raise ValueError("DANN is unavailable in the encoder pipeline until the adaptation gate")
+    if resume_from is not None:
+        if initial_weights is not None or allow_random_init:
+            raise ValueError("resume uses the original initialization recorded in the owning run")
+        resume_from = Path(resume_from).resolve()
+        if run_dir is None:
+            run_dir = resume_from.parent
+        run_dir = Path(run_dir).resolve()
+        if resume_from != run_dir / "last.pt" or not (run_dir / RUN_MANIFEST_NAME).is_file():
+            raise ValueError("resume_from must refer to last.pt in its owning run")
+        provenance = read_json(run_dir / RUN_MANIFEST_NAME)
+        if (
+            provenance.get("data") != {"manifest_sha256": _json_sha256(data.manifest)}
+            or not isinstance(provenance.get("initialization"), dict)
+        ):
+            raise ValueError("owning run data or initialization identity mismatch")
+    else:
+        if initial_weights is None and allow_random_init is not True:
+            raise ValueError("supply initial_weights or explicitly opt in with allow_random_init=True")
+        if initial_weights is not None and allow_random_init:
+            raise ValueError("choose either initial_weights or allow_random_init")
+
+    # Torch initializes the head and LoRA matrices before fit can seed its loop.
+    torch.manual_seed(cfg.seed)
+    if resume_from is None:
+        initial_hash = _file_sha256(Path(initial_weights)) if initial_weights is not None else None
+    model = build_detector(cfg, backbone_config, initial_weights)
+    if resume_from is None:
+        run_dir = create_run(cfg, data.manifest, run_dir=run_dir, initialization={
+            "kind": "random" if initial_weights is None else "local-pretrained",
+            "weights_sha256": initial_hash,
+            "backbone_config_sha256": _json_sha256(backbone_config),
+            "tokenizer_sha256": tokenizer_sha256(tokenizer),
+            "seed": cfg.seed,
+        })
+    assert run_dir is not None
+    return fit(model, data, cfg, run_dir, resume_from, tokenizer=tokenizer)
+
+
+def freeze_model_bundle(
+    cfg: PipelineConfig, data: PreparedData, result: TrainingResult, *, tokenizer,
+) -> ModelBundle:
+    """Freeze the selected checkpoint, run config, shortlist, and calibration protocol."""
+    import torch
+
+    from src.dataset import tokenizer_sha256
+    from src.evaluate import THRESHOLD_ALGORITHM_VERSION
+
+    if cfg.calibration_fpr_budget is None:
+        raise ValueError("a calibration FPR budget is required to freeze the experiment protocol")
+    run_dir = result.run_dir
+    provenance = read_json(run_dir / RUN_MANIFEST_NAME)
+    if provenance["data"]["manifest_sha256"] != _json_sha256(data.manifest):
+        raise ValueError("selected run and prepared manifest differ")
+    if tokenizer_sha256(tokenizer) != provenance["initialization"]["tokenizer_sha256"]:
+        raise ValueError("bundle tokenizer differs from the training tokenizer")
+    if result.last_checkpoint != run_dir / "last.pt":
+        raise ValueError("selected checkpoint must belong to the training run")
+    last = torch.load(result.last_checkpoint, map_location="cpu", weights_only=True, mmap=True)
+    if last.get("best_epoch") != result.best_epoch or last.get("best_metric") != result.best_metric:
+        raise ValueError("selected epoch or metric differs from the last training checkpoint")
+    best_path = _verify_training_best(run_dir, last["best_checkpoint"], result.best_epoch)
+    if result.best_checkpoint != best_path:
+        raise ValueError("selected checkpoint differs from the last training checkpoint")
+    checkpoint_hash = last["best_checkpoint"]["sha256"]
+    del last
+    config = provenance["config"]
+    if cfg.calibration_fpr_budget != config["calibration_fpr_budget"]:
+        raise ValueError("calibration FPR budget differs from the training run")
+    protocol = {
+        "schema_version": 1,
+        "frozen_at_utc": datetime.now(timezone.utc).isoformat(),
+        "seeds": [config["seed"]],
+        "config": config,
+        "code": provenance["code"],
+        "run_identity_sha256": provenance["identity_sha256"],
+        "initialization": provenance["initialization"],
+        "shortlist": [{
+            "run_id": provenance["run_id"],
+            "checkpoint_sha256": checkpoint_hash,
+            "selected_epoch": result.best_epoch,
+            "selection_metric": config["selection_metric"],
+            "validation_value": result.best_metric,
+        }],
+        "data_manifest_sha256": _json_sha256(data.manifest),
+        "split_sha256": data.manifest["split_sha256"],
+        "split_hashes": data.manifest["split_hashes"],
+        "calibration": {
+            "algorithm": "maximize_tpr_at_empirical_fpr_budget",
+            "algorithm_version": THRESHOLD_ALGORITHM_VERSION,
+            "fpr_budget": config["calibration_fpr_budget"],
+        },
+    }
+    return export_encoder_bundle(
+        run_dir / "model", result.best_checkpoint, tokenizer=tokenizer,
+        max_len=config["max_len"], protocol=protocol,
+    )
+
+
+def _frozen_data(bundle: ModelBundle, prepared: Path, role: str) -> tuple[PreparedData, dict]:
+    protocol = read_json(bundle.root / PROTOCOL)
+    if role not in protocol["split_hashes"]:
+        raise ValueError(f"frozen experiment protocol has no {role} split")
+    data = load_prepared(prepared, (role,))
+    manifest = data.manifest
+    if (
+        _json_sha256(manifest) != protocol["data_manifest_sha256"]
+        or manifest["split_sha256"] != protocol["split_sha256"]
+        or manifest["split_hashes"] != protocol["split_hashes"]
+    ):
+        raise ValueError("prepared data does not match the frozen experiment protocol")
+    return data, protocol
+
+
+def run_calibrate(model_root: Path, prepared: Path, output: Path) -> ModelBundle:
+    """Select a decision rule on the registered calibration role."""
+    from src.evaluate import choose_threshold
+
+    model = load_bundle(model_root)
+    if model.manifest["stage"] != "model":
+        raise ValueError("calibration requires a model-stage bundle")
+    require_output_outside_bundle(output, model)
+    data, protocol = _frozen_data(model, prepared, "calibration")
+    records = get_split(data, "calibration")
+    rule = choose_threshold(
+        _score_encoder(model, records), {row.id: row.label for row in records},
+        protocol["calibration"]["fpr_budget"], model.manifest["model_hash"],
+        protocol["split_hashes"]["calibration"],
+    )
+    return attach_threshold(output, model, rule)
+
+
+def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
+    """Apply the frozen rule to the registered final split and append an audit event."""
+    from src.evaluate import evaluate_scores
+
+    bundle = load_bundle(bundle_root)
+    rule = get_threshold(bundle)
+    require_output_outside_bundle(output, bundle)
+    data, protocol = _frozen_data(bundle, prepared, "final_test")
+    records = get_split(data, "final_test")
+    scores = _score_encoder(bundle, records)
+    report = evaluate_scores(scores, records, rule)
+    final_hash = protocol["split_hashes"]["final_test"]
+    event_id = str(uuid4())
+    output = Path(output).resolve()
+    with _directory_lock(output, ".evaluation.lock"):
+        prior = []
+        for previous in sorted(output.glob("*/evaluation.json")):
+            event = read_json(previous)["event"]
+            if event["final_test_sha256"] == final_hash:
+                prior.append(event["id"])
+        payload = asdict(report) | {
+            "schema_version": 1,
+            "event": {
+                "id": event_id,
+                "created_at_utc": datetime.now(timezone.utc).isoformat(),
+                "kind": "frozen_final_test",
+                "prior_event_ids": prior,
+                "final_test_sha256": final_hash,
+                "protocol_sha256": bundle.manifest["files"][PROTOCOL],
+                "threshold_sha256": bundle.manifest["files"][THRESHOLD],
+                "model_hash": bundle.manifest["model_hash"],
+            },
+            "threshold": asdict(rule),
+            "scores": _output_rows(scores, records, rule, include_labels=True),
+        }
+        with publish_directory(output / event_id) as path:
+            write_json_atomic(path / "evaluation.json", payload)
+    return output / event_id / "evaluation.json"
+
+
+def run_predict(
+    bundle_root: Path, output: Path, *, input_path: Path | None = None, prepared: Path | None = None,
+) -> Path:
+    """Score an ordered label-free batch and apply the same frozen rule as evaluation."""
+    if (input_path is None) == (prepared is None):
+        raise ValueError("choose exactly one prediction input or prepared directory")
+    bundle = load_bundle(bundle_root)
+    rule = get_threshold(bundle)
+    require_output_outside_bundle(output, bundle)
+    if input_path is None:
+        data = load_prepared(prepared, ("predict",))
+    else:
+        data = prepare_data({"predict": input_path}, PipelineConfig())
+    if any(row["input_role"] == "predict" for row in data.manifest["quarantine"]):
+        raise ValueError("prediction input contains rejected rows; check IDs, text, and absence of labels")
+    records = get_split(data, "predict")
+    if not records:
+        raise ValueError("prediction input has no records")
+    scores = _score_encoder(bundle, records)
+    with publish_directory(output) as path:
+        write_json_atomic(path / "predictions.json", {
+            "schema_version": 1,
+            "model_hash": bundle.manifest["model_hash"],
+            "threshold": asdict(rule),
+            "input_sha256": data.manifest["split_hashes"]["predict"],
+            "scores": _output_rows(scores, records, rule, include_labels=False),
+        })
+    return Path(output).resolve() / "predictions.json"
+
+
+def _output_rows(scores, records, rule, *, include_labels: bool) -> list[dict]:
+    from src.evaluate import apply_threshold
+
+    predictions = apply_threshold(scores, rule)
+    by_id = {row.id: row for row in records}
+    rows = []
+    for score in scores:
+        row = asdict(score) | {"prediction": predictions[score.id]}
+        if include_labels:
+            record = by_id[score.id]
+            row.update(label=record.label, group_id=record.group_id,
+                       source=record.source, generator=record.generator)
+        rows.append(row)
+    return rows

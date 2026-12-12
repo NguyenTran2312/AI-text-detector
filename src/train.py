@@ -2,7 +2,6 @@
 
 from dataclasses import asdict
 from hashlib import sha256
-import json
 import logging
 import math
 import os
@@ -15,7 +14,6 @@ import torch
 import torch.nn as nn
 from sklearn.metrics import f1_score, accuracy_score, roc_curve
 from torch.amp import autocast
-from transformers import PreTrainedTokenizerFast
 
 from configs.config import CFG, validate_config
 from src.artifacts import (
@@ -25,7 +23,7 @@ from src.artifacts import (
 )
 from src.contracts import PipelineConfig, PreparedData, TrainingResult
 from src.data import get_split
-from src.dataset import TextDetectionDataset, make_loader
+from src.dataset import TextDetectionDataset, make_loader, tokenizer_sha256
 from src.model import compute_lambda, describe_model
 
 logger = logging.getLogger(__name__)
@@ -330,41 +328,10 @@ def _training_identity(config, data, records, description, tokenizer, device, pr
             "selected_rows_sha256": selected_rows,
         },
         "model_sha256": _json_sha256(description),
-        "tokenizer_sha256": _tokenizer_sha256(tokenizer),
+        "tokenizer_sha256": tokenizer_sha256(tokenizer),
         "environment": _environment_identity(),
         "runtime": runtime,
     }
-
-
-def _tokenizer_sha256(tokenizer):
-    kind = type(tokenizer)
-    settings = {"type": f"{kind.__module__}.{kind.__qualname__}"}
-    fingerprint = getattr(tokenizer, "training_fingerprint", None)
-    if callable(fingerprint):
-        value = fingerprint()
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError("tokenizer training_fingerprint() must return a nonempty string")
-        return _json_sha256(settings | {"fingerprint": value})
-
-    if not isinstance(tokenizer, PreTrainedTokenizerFast) or not kind.__module__.startswith(
-        "transformers."
-    ):
-        raise TypeError("custom tokenizers must implement training_fingerprint()")
-
-    specification = json.loads(tokenizer.backend_tokenizer.to_str())
-    # Calls set backend truncation and padding dynamically. Loader options govern both.
-    specification.pop("truncation", None)
-    specification.pop("padding", None)
-    settings.update({
-        name: getattr(tokenizer, name, None)
-        for name in (
-            "padding_side", "truncation_side", "all_special_ids", "pad_token_id",
-            "pad_token_type_id", "model_input_names", "split_special_tokens",
-            "special_tokens_map", "add_prefix_space", "add_bos_token", "add_eos_token",
-        )
-    })
-    settings["backend"] = specification
-    return _json_sha256(settings)
 
 
 def _rng_states(device):

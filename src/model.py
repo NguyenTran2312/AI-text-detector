@@ -13,7 +13,7 @@ from src.contracts import PipelineConfig
 
 logger = logging.getLogger(__name__)
 
-_DETECTOR_CONFIG_FIELDS = (
+DETECTOR_CONFIG_FIELDS = (
     "training_mode", "lora_rank", "lora_alpha", "lora_dropout", "lora_target_modules",
     "head_hidden_size", "head_dropout", "use_dann",
 )
@@ -43,7 +43,7 @@ class DANN_TextDetector(nn.Module):
     def __init__(self, encoder: nn.Module, cfg: PipelineConfig):
         super().__init__()
         self.use_dann = cfg.use_dann
-        self._detector_config = {name: getattr(cfg, name) for name in _DETECTOR_CONFIG_FIELDS}
+        self._detector_config = {name: getattr(cfg, name) for name in DETECTOR_CONFIG_FIELDS}
         self._detector_config["lora_target_modules"] = tuple(cfg.lora_target_modules)
         self._encoder_frozen = cfg.training_mode == "frozen"
 

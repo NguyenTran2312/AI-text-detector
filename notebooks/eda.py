@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -15,10 +16,7 @@ if __name__ == "__main__" and __package__ is None:
 from src.contracts import PipelineConfig, PreparedData, Record
 from src.data import get_split, prepare_data
 
-TRAIN_PATH = Path("/content/SubtaskA/subtaskA_train_monolingual.jsonl")
-DEV_PATH = Path("/content/SubtaskA/subtaskA_dev_monolingual.jsonl")
-PLOT_DIR = Path("/content/drive/MyDrive/eda_plots")
-SEED = 42
+PLOT_DIR = Path("eda_plots")
 
 
 def prepare_eda(inputs: dict[str, Path], cfg: PipelineConfig) -> PreparedData:
@@ -38,7 +36,7 @@ def _plot_frame(records: tuple[Record, ...], role: str):
     return frame
 
 
-def load_data(train_path: Path = TRAIN_PATH, validation_path: Path = DEV_PATH):
+def load_data(train_path: Path, validation_path: Path):
     """Return legacy plot frames while retaining original IDs and canonical groups."""
     data = prepare_eda({"train": train_path, "validation": validation_path}, PipelineConfig())
     return tuple(_plot_frame(get_split(data, role), role) for role in ("train", "validation"))
@@ -265,225 +263,15 @@ def plot_ngrams(df, top_n: int = 20):
         print(f"[PLOT] {fname}")
 
 
-def run_baseline(df: pd.DataFrame):
-    """Run the historical exploratory row-split baseline on caller-supplied data."""
-
-    from lightgbm import LGBMClassifier
-    from sklearn.feature_extraction.text import TfidfVectorizer
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.metrics import classification_report, f1_score, roc_auc_score
-    from sklearn.model_selection import train_test_split
-
-    print("\n" + "="*60)
-    print("BASELINE ML MODELS")
-    print("="*60)
-
-    # ── Train/Val/Test split ───────────────────────────────────────────────────
-    X_temp, X_test, y_temp, y_test = train_test_split(
-        df["text"], df["label"], test_size=0.1, random_state=SEED, stratify=df["label"]
-    )
-    X_train, X_val, y_train, y_val = train_test_split(
-        X_temp, y_temp, test_size=0.1111, random_state=SEED, stratify=y_temp
-    )
-    # → ~80% train, 10% val, 10% test
-
-    print(f"  Train: {len(X_train):,} | Val: {len(X_val):,} | Test: {len(X_test):,}")
-
-    # ── TF-IDF ────────────────────────────────────────────────────────────────
-    print("\nFitting TF-IDF (max_features=10000, ngram=(1,2))...")
-    tfidf = TfidfVectorizer(max_features=10000, ngram_range=(1,2),
-                            stop_words="english", sublinear_tf=True)
-    X_tr_tfidf  = tfidf.fit_transform(X_train)
-    X_val_tfidf = tfidf.transform(X_val)
-    X_te_tfidf  = tfidf.transform(X_test)
-
-    # ── Models ────────────────────────────────────────────────────────────────
-    models = {
-        "Logistic Regression": LogisticRegression(
-            max_iter=1000, C=1.0, random_state=SEED, n_jobs=-1
-        ),
-        "LightGBM": LGBMClassifier(
-            n_estimators=300, learning_rate=0.05, num_leaves=63,
-            random_state=SEED, verbose=-1, n_jobs=-1
-        ),
-    }
-
-    results = {}
-    for name, model in models.items():
-        print(f"\nTraining {name}...")
-        model.fit(X_tr_tfidf, y_train)
-
-        y_pred      = model.predict(X_te_tfidf)
-        y_proba     = model.predict_proba(X_te_tfidf)[:, 1]
-        y_pred_val  = model.predict(X_val_tfidf)
-
-        f1_test  = f1_score(y_test, y_pred, average="macro")
-        f1_val   = f1_score(y_val,  y_pred_val, average="macro")
-        auc      = roc_auc_score(y_test, y_proba)
-
-        print(f"  Val F1  : {f1_val:.4f}")
-        print(f"  Test F1 : {f1_test:.4f}")
-        print(f"  AUC     : {auc:.4f}")
-        print(classification_report(y_test, y_pred, target_names=["Human","Machine"]))
-
-        results[name] = {
-            "model":   model,
-            "y_pred":  y_pred,
-            "y_proba": y_proba,
-            "f1":      f1_test,
-            "auc":     auc,
-        }
-
-    # ── Plots ─────────────────────────────────────────────────────────────────
-    _plot_baseline_results(results, y_test)
-
-    # ── Error analysis ────────────────────────────────────────────────────────
-    best_name  = max(results, key=lambda k: results[k]["f1"])
-    best_model = results[best_name]
-    _error_analysis_baseline(X_test, y_test, best_model["y_pred"],
-                             best_model["y_proba"], best_name)
-
-    return results, tfidf
-
-
-def _plot_baseline_results(results: dict, y_test):
-    """Confusion matrix + ROC + PR curve cho cả 2 models."""
-    import numpy as np
-    import seaborn as sns
-    from sklearn.metrics import average_precision_score, confusion_matrix, precision_recall_curve, roc_curve
-
-    plt = _pyplot()
-    n_models = len(results)
-    fig, axes = plt.subplots(n_models, 3, figsize=(18, 6 * n_models))
-    fig.suptitle("Baseline Model Evaluation", fontsize=14, fontweight="bold")
-
-    for row, (name, res) in enumerate(results.items()):
-        axrow = axes[row] if n_models > 1 else axes
-
-        # Confusion Matrix
-        cm = confusion_matrix(y_test, res["y_pred"])
-        cm_pct = cm.astype(float) / cm.sum(axis=1, keepdims=True) * 100
-        annot  = np.array([[f"{v}\n({p:.1f}%)" for v, p in zip(r_v, r_p)]
-                           for r_v, r_p in zip(cm, cm_pct)])
-        sns.heatmap(cm, annot=annot, fmt="s", cmap="Blues",
-                    xticklabels=["Human","Machine"],
-                    yticklabels=["Human","Machine"], ax=axrow[0])
-        axrow[0].set_title(f"{name}\nConfusion Matrix")
-        axrow[0].set_xlabel("Predicted"); axrow[0].set_ylabel("Actual")
-
-        # ROC Curve
-        fpr, tpr, _ = roc_curve(y_test, res["y_proba"])
-        axrow[1].plot(fpr, tpr, color="#2196F3", lw=2,
-                      label=f"AUC = {res['auc']:.4f}")
-        axrow[1].plot([0,1],[0,1], "k--", alpha=0.4)
-        axrow[1].set_xlabel("FPR"); axrow[1].set_ylabel("TPR")
-        axrow[1].set_title(f"{name}\nROC Curve")
-        axrow[1].legend(); axrow[1].grid(alpha=0.3)
-
-        # Precision-Recall Curve
-        prec, rec, _ = precision_recall_curve(y_test, res["y_proba"])
-        ap = average_precision_score(y_test, res["y_proba"])
-        axrow[2].plot(rec, prec, color="#F44336", lw=2, label=f"AP = {ap:.4f}")
-        axrow[2].set_xlabel("Recall"); axrow[2].set_ylabel("Precision")
-        axrow[2].set_title(f"{name}\nPrecision-Recall Curve")
-        axrow[2].legend(); axrow[2].grid(alpha=0.3)
-
-    _save_plot(plt, "6_baseline_evaluation.png")
-    print("[PLOT] 6_baseline_evaluation.png")
-
-
-def _error_analysis_baseline(X_test, y_test, y_pred, y_proba, model_name: str):
-    """Phân tích mẫu lỗi + distribution plot."""
-    import numpy as np
-    import pandas as pd
-    from sklearn.metrics import f1_score
-
-    plt = _pyplot()
-    err_df = pd.DataFrame({
-        "text":       X_test.values,
-        "true":       y_test.values,
-        "pred":       y_pred,
-        "proba":      y_proba,
-    })
-    err_df["error_type"] = err_df.apply(
-        lambda r: "FP" if r["true"]==0 and r["pred"]==1
-             else "FN" if r["true"]==1 and r["pred"]==0
-             else "correct",
-        axis=1
-    )
-
-    fp = err_df[err_df["error_type"] == "FP"].nlargest(5, "proba")
-    fn = err_df[err_df["error_type"] == "FN"].nsmallest(5, "proba")
-
-    print(f"\n{'='*60}")
-    print(f"ERROR ANALYSIS — {model_name}")
-    print(f"{'='*60}")
-    total = len(err_df)
-    wrong = err_df[err_df["error_type"] != "correct"]
-    print(f"  Tổng mẫu : {total:,}")
-    print(f"  Đúng     : {total - len(wrong):,} ({(total-len(wrong))/total*100:.1f}%)")
-    print(f"  Sai      : {len(wrong):,} ({len(wrong)/total*100:.1f}%)")
-    print(f"  FP       : {(err_df['error_type']=='FP').sum():,}")
-    print(f"  FN       : {(err_df['error_type']=='FN').sum():,}")
-
-    print(f"\n⚠ Top 5 FP (Human bị nhầm là Machine — confidence cao):")
-    for _, r in fp.iterrows():
-        print(f"  [P(Machine)={r['proba']:.3f}] {r['text'][:200]}...")
-        print()
-
-    print(f"\n⚠ Top 5 FN (Machine bị nhầm là Human — confidence thấp):")
-    for _, r in fn.iterrows():
-        print(f"  [P(Machine)={r['proba']:.3f}] {r['text'][:200]}...")
-        print()
-
-    # Confidence distribution plot
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    fig.suptitle(f"Error Analysis — {model_name}", fontsize=12, fontweight="bold")
-
-    # Histogram confidence by correctness
-    for label, group, color in [("Correct", "correct", "#4CAF50"), ("Wrong", "FP", "#F44336"), ("FN", "FN", "#FF9800")]:
-        sub = err_df[err_df["error_type"] == group]["proba"] if group != "correct" else err_df[err_df["error_type"] == group]["proba"]
-        axes[0].hist(sub, bins=30, alpha=0.6, label=label, color=color, density=True)
-    axes[0].set_title("Confidence Distribution by Outcome")
-    axes[0].set_xlabel("P(Machine)")
-    axes[0].set_ylabel("Density")
-    axes[0].legend()
-    axes[0].grid(alpha=0.3)
-
-    # Threshold sweep
-    thresholds = np.arange(0.3, 0.85, 0.05)
-    f1s, fprs, fns = [], [], []
-    for t in thresholds:
-        preds = (y_proba >= t).astype(int)
-        f1s.append(f1_score(y_test, preds, average="macro"))
-        fprs.append(((y_test==0) & (preds==1)).sum())
-        fns.append(((y_test==1) & (preds==0)).sum())
-
-    ax2 = axes[1]
-    ax2.plot(thresholds, f1s, "o-", color="#2196F3", lw=2, label="F1 Macro")
-    ax2.set_xlabel("Threshold")
-    ax2.set_ylabel("F1 Macro", color="#2196F3")
-    ax2.tick_params(axis="y", labelcolor="#2196F3")
-    ax2.set_title("Threshold Analysis")
-    ax2.grid(alpha=0.3)
-
-    ax2b = ax2.twinx()
-    ax2b.plot(thresholds, fprs, "s--", color="#F44336", lw=1.5, alpha=0.7, label="FP count")
-    ax2b.plot(thresholds, fns,  "^--", color="#FF9800", lw=1.5, alpha=0.7, label="FN count")
-    ax2b.set_ylabel("Error Count")
-    ax2b.tick_params(axis="y")
-
-    lines1, labels1 = ax2.get_legend_handles_labels()
-    lines2, labels2 = ax2b.get_legend_handles_labels()
-    ax2.legend(lines1 + lines2, labels1 + labels2, loc="upper right", fontsize=8)
-
-    _save_plot(plt, "7_error_analysis_baseline.png")
-    print("[PLOT] 7_error_analysis_baseline.png")
-
-
-
 def main():
-    train, validation = load_data()
+    global PLOT_DIR
+    parser = argparse.ArgumentParser(description="Plot distributions from local prepared training and validation inputs.")
+    parser.add_argument("--train", required=True, type=Path)
+    parser.add_argument("--validation", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    PLOT_DIR = args.output
+    train, validation = load_data(args.train, args.validation)
     plot_label_distribution(train, validation)
     plot_source_distribution(train, validation)
     plot_model_distribution(train)

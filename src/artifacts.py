@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from importlib.metadata import distributions
@@ -36,6 +36,42 @@ def write_json_atomic(path: Path, payload: dict) -> None:
         "utf-8"
     )
     _write_atomic(path, lambda stream: stream.write(content))
+
+
+def read_json(path: Path) -> dict:
+    """Read a strict JSON artifact object."""
+    def unique_fields(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError(f"duplicate JSON fields in {path}")
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f"invalid JSON constant {value} in {path}")
+
+    payload = json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields,
+        parse_constant=reject_constant,
+    )
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected a JSON object in {path}")
+    return payload
+
+
+@contextmanager
+def publish_directory(path: Path):
+    """Publish a complete artifact directory and reject a destination collision."""
+    path = Path(path).resolve()
+    if path.exists():
+        raise FileExistsError(f"artifact already exists: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}-", dir=path.parent) as staging:
+        payload = Path(staging) / "payload"
+        payload.mkdir()
+        yield payload
+        if path.exists():
+            raise FileExistsError(f"artifact already exists: {path}")
+        payload.rename(path)
 
 
 def _write_atomic(path: Path, write: Callable[[BinaryIO], object]) -> None:
@@ -75,12 +111,26 @@ def load_detector(path: Path) -> DANN_TextDetector:
     """Restore a detector on CPU in eval mode using only the given file."""
     import torch
 
-    from src.model import build_detector
+    from src.model import DETECTOR_CONFIG_FIELDS, build_detector
 
     payload = _read_detector(path)
-    description = payload["model"]
-    cfg = PipelineConfig(**description["detector_config"])
-    with torch.device("cpu"):
+    description = payload.get("model")
+    if not isinstance(description, dict):
+        raise ValueError("detector artifact is missing model reconstruction metadata")
+    config = description.get("detector_config")
+    if not isinstance(config, dict):
+        raise ValueError("detector artifact is missing detector_config")
+    missing = set(DETECTOR_CONFIG_FIELDS) - config.keys()
+    if missing:
+        raise ValueError(f"detector artifact is missing configuration fields: {', '.join(sorted(missing))}")
+    if config.keys() - set(DETECTOR_CONFIG_FIELDS):
+        raise ValueError("detector artifact has unrecognized configuration fields")
+    if not isinstance(description.get("backbone_config"), dict):
+        raise ValueError("detector artifact is missing backbone_config")
+    if not isinstance(payload.get("state_dict"), dict) or "grl_alpha" not in payload:
+        raise ValueError("detector artifact is missing detector state")
+    cfg = PipelineConfig(**config)
+    with torch.device("cpu"), torch.random.fork_rng(devices=[]):
         detector = build_detector(cfg, description["backbone_config"], initial_weights=None)
     _restore_detector_state(detector, payload)
     return detector.eval()
@@ -148,11 +198,15 @@ def _file_sha256(path: Path) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
-@contextmanager
 def _training_lock(run_dir: Path):
     """Serialize writes to a run while allowing resume after a process exits."""
+    return _directory_lock(run_dir, ".training.lock")
+
+
+@contextmanager
+def _directory_lock(run_dir: Path, filename: str):
     run_dir.mkdir(parents=True, exist_ok=True)
-    with (run_dir / ".training.lock").open("a+b") as handle:
+    with (run_dir / filename).open("a+b") as handle:
         handle.seek(0)
         if os.name == "nt":
             import msvcrt
@@ -160,19 +214,22 @@ def _training_lock(run_dir: Path):
             try:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as error:
-                raise RuntimeError(f"could not acquire the training lock for {run_dir}") from error
+                raise RuntimeError(f"could not acquire the artifact lock for {run_dir}") from error
         else:
             import fcntl
 
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
-                raise RuntimeError(f"could not acquire the training lock for {run_dir}") from error
+                raise RuntimeError(f"could not acquire the artifact lock for {run_dir}") from error
         # Closing the handle releases the lock on success, failure, and process exit.
         yield
 
 
-def create_run(cfg: PipelineConfig, data_manifest: dict) -> Path:
+def create_run(
+    cfg: PipelineConfig, data_manifest: dict, *,
+    run_dir: Path | None = None, initialization: dict | None = None,
+) -> Path:
     """Create a run directory exclusively and save its provenance."""
     validate_config(cfg)
     output_root = cfg.output_root.resolve()
@@ -185,8 +242,18 @@ def create_run(cfg: PipelineConfig, data_manifest: dict) -> Path:
         "environment": _environment_identity(),
         "data": {"manifest_sha256": _json_sha256(data_manifest)},
     }
+    if initialization is not None:
+        identity["initialization"] = initialization
     identity_hash = _json_sha256(identity)
-    run_id = cfg.run_id or f"run-{identity_hash[:16]}"
+    if run_dir is not None:
+        run_dir = Path(run_dir).resolve()
+        run_id = run_dir.name
+        validate_config(replace(cfg, run_id=run_id))
+        if cfg.run_id is not None and run_id != cfg.run_id:
+            raise ValueError("run directory name must match the configured run_id")
+    else:
+        run_id = cfg.run_id or f"run-{identity_hash[:16]}"
+        run_dir = output_root / run_id
     manifest = {
         "schema_version": 1,
         "run_id": run_id,
@@ -195,8 +262,7 @@ def create_run(cfg: PipelineConfig, data_manifest: dict) -> Path:
         **identity,
     }
 
-    output_root.mkdir(parents=True, exist_ok=True)
-    run_dir = output_root / run_id
+    run_dir.parent.mkdir(parents=True, exist_ok=True)
     run_dir.mkdir(exist_ok=False)
     try:
         write_json_atomic(run_dir / RUN_MANIFEST_NAME, manifest)
@@ -210,7 +276,7 @@ def create_run(cfg: PipelineConfig, data_manifest: dict) -> Path:
     return run_dir
 
 
-def _json_sha256(payload: dict) -> str:
+def _json_sha256(payload: object) -> str:
     content = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     )

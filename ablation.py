@@ -45,8 +45,6 @@ from src.train import (
     compute_fpr_at_tpr,
     generate_submission,
 )
-from src.plots import plot_ablation_summary, plot_roc_curves
-from src.error_analysis import run_error_analysis
 import warnings
 warnings.filterwarnings("ignore", message="Failed to load")
 
@@ -230,10 +228,6 @@ def run_single(
     tokenizer,
     is_threshold_only: bool  = False,  # Nếu True: chỉ tính lại threshold, không train
     pretrained_state: dict   = None,   # Weights từ run trước (để tái sử dụng)
-    _df_val_raw              = None,   # DataFrame gốc để error analysis
-    _df_dev_raw              = None,
-    _df_test_labeled_raw     = None,
-    _df_test_unlabeled_raw   = None,
 ) -> dict:
     """
     Thực hiện một ablation run hoàn chỉnh theo các bước:
@@ -242,11 +236,9 @@ def run_single(
       3. Training loop qua CFG.EPOCHS epoch với early stopping
       4. Load best checkpoint và evaluate trên dev + test có nhãn
       5. Tạo file submission cho test không nhãn
-      6. Chạy error analysis (nếu có raw DataFrames)
-      7. Dọn dẹp model khỏi VRAM và trả về dict kết quả
+      6. Dọn dẹp model khỏi VRAM và trả về dict kết quả
 
-    Trả về dict chứa đầy đủ metrics, thông tin cấu hình, và dữ liệu ROC
-    để dùng trong plot_ablation_summary() và plot_roc_curves().
+    Trả về dict chứa metrics, thông tin cấu hình, và dữ liệu ROC.
     """
     seed_everything()
     run_id = run_cfg.run_id
@@ -366,28 +358,7 @@ def run_single(
     # Dùng ngưỡng tính được từ test có nhãn (đạt TPR=95%) để predict tập unlabeled
     generate_submission(model, submit_loader, submit_ds, thr_95, run_id, device)
 
-    # ── Bước 6: Error analysis (nếu có raw DataFrames) ───────────────────────
-    if _df_val_raw is not None and _df_dev_raw is not None:
-        _ckpt = ckpt_path(run_id, "final")
-        if os.path.exists(_ckpt):
-            # Tạo model mới để error analysis (tránh conflict state)
-            _model_ea = load_pretrained_detector(
-                run_cfg.model_name,
-                dropout=run_cfg.dropout,
-                allow_download=True,
-                use_dann=run_cfg.use_dann,
-            ).to(device)
-            load_checkpoint(_ckpt, _model_ea)
-            run_error_analysis(
-                run_id=run_id, model=_model_ea, tokenizer=tokenizer, device=device,
-                df_val=_df_val_raw, df_dev=_df_dev_raw,
-                df_test_labeled=_df_test_labeled_raw,
-                df_test_unlabeled=_df_test_unlabeled_raw
-            )
-            del _model_ea
-            torch.cuda.empty_cache()
-
-    # ── Bước 7: Dọn dẹp VRAM và trả về kết quả ──────────────────────────────
+    # ── Bước 6: Dọn dẹp VRAM và trả về kết quả ──────────────────────────────
     del model
     torch.cuda.empty_cache()
 
@@ -482,9 +453,6 @@ def run_all():
             train_ds=train_ds, val_ds=val_ds, target_ds=target_ds,
             dev_ds=dev_ds, test_ds=test_ds, submit_ds=submit_ds,
             tokenizer=tokenizer,
-            _df_val_raw=df_val_raw, _df_dev_raw=df_dev_raw,
-            _df_test_labeled_raw=df_test_labeled_raw,
-            _df_test_unlabeled_raw=df_test_unlabeled_raw,
         )
         all_results.append(result)
 
@@ -494,9 +462,7 @@ def run_all():
                 if len(all_results) > 1 else True):
             best_state = {"source_run_id": result["run_id"], "state": result.get("model_state", {})}
 
-    # ── Tổng kết: vẽ biểu đồ và lưu kết quả ─────────────────────────────────
-    plot_ablation_summary(all_results)   # Bar chart so sánh FPR / F1 / AUC
-    plot_roc_curves(all_results)         # ROC curve overlay tất cả runs
+    # ── Tổng kết và lưu kết quả ────────────────────────────────────────────
     _print_summary_table(all_results)    # Bảng số liệu ra console
 
     # Lưu kết quả dạng JSON (không lưu model_state vì quá nặng)
