@@ -15,11 +15,12 @@ import torch
 import torch.nn as nn
 from sklearn.metrics import f1_score, accuracy_score, roc_curve
 from torch.amp import autocast
+from transformers import PreTrainedTokenizerFast
 
 from configs.config import CFG, validate_config
 from src.artifacts import (
     _best_checkpoint_name, _environment_identity, _file_sha256, _json_sha256,
-    _read_detector, _restore_detector_state, _save_training, _training_lock,
+    _read_detector, _restore_detector_state, _save_training, _training_code_identity, _training_lock,
     restore_training, save_detector,
 )
 from src.contracts import PipelineConfig, PreparedData, TrainingResult
@@ -35,7 +36,11 @@ def fit(
     model: torch.nn.Module, data: PreparedData, cfg: PipelineConfig, run_dir: Path,
     resume_from: Path | None = None, *, tokenizer: object,
 ) -> TrainingResult:
-    """Train a detector using train and validation roles, then restore its selected weights."""
+    """Train and select a detector using the supplied tokenizer.
+
+    Supply a built-in fast Transformers tokenizer or a custom tokenizer whose
+    training_fingerprint() returns a stable string describing its encoding and padding.
+    """
     validate_config(cfg)
     description = describe_model(model)
     if cfg.use_dann or description["detector_config"]["use_dann"]:
@@ -57,7 +62,6 @@ def fit(
 
     device, precision = _training_precision(cfg.precision)
     logger.info("Training device=%s precision=%s validation_precision=fp32", device, precision)
-    identity = _training_identity(config, data, records, description, tokenizer, device, precision)
     run_dir = Path(run_dir).resolve()
     last_checkpoint = run_dir / "last.pt"
     if resume_from is not None and Path(resume_from).resolve() != last_checkpoint:
@@ -66,6 +70,10 @@ def fit(
     with _training_lock(run_dir):
         if resume_from is None and last_checkpoint.exists():
             raise FileExistsError(f"training checkpoint already exists: {last_checkpoint}")
+        identity = _training_identity(
+            config, data, records, description, tokenizer, device, precision,
+        )
+        identity["code"] = _training_code_identity(run_dir)
         return _fit_run(
             model, records, cfg, run_dir, last_checkpoint, resume_from is not None,
             tokenizer, device, precision, identity,
@@ -207,6 +215,7 @@ def _train_epoch(model, loader, optimizer, scheduler, scaler, parameters, cfg, d
 
 def _optimizer_update(optimizer, scheduler, scaler, parameters, sample_count, max_grad_norm):
     if scaler is not None:
+        scale_before = _usable_grad_scale(scaler)
         scaler.unscale_(optimizer)
     for parameter in parameters:
         if parameter.grad is not None:
@@ -216,14 +225,20 @@ def _optimizer_update(optimizer, scheduler, scaler, parameters, sample_count, ma
         optimizer.step()
         updated = True
     else:
-        scale_before = scaler.get_scale()
         scaler.step(optimizer)
         scaler.update()
-        updated = scaler.get_scale() >= scale_before
+        updated = _usable_grad_scale(scaler) >= scale_before
     if updated:
         scheduler.step()
     optimizer.zero_grad(set_to_none=True)
     return updated
+
+
+def _usable_grad_scale(scaler):
+    scale = scaler.get_scale()
+    if not math.isfinite(scale) or scale <= 0:
+        raise FloatingPointError("gradient scale must be positive and finite")
+    return scale
 
 
 @torch.no_grad()
@@ -323,25 +338,32 @@ def _training_identity(config, data, records, description, tokenizer, device, pr
 
 def _tokenizer_sha256(tokenizer):
     kind = type(tokenizer)
-    settings = {
-        "type": f"{kind.__module__}.{kind.__qualname__}",
-        **{
-            name: getattr(tokenizer, name, None)
-            for name in (
-                "padding_side", "truncation_side", "all_special_ids", "pad_token_id",
-                "pad_token_type_id", "model_input_names",
-            )
-        },
-    }
-    backend = getattr(tokenizer, "backend_tokenizer", None)
-    if backend is not None:
-        specification = json.loads(backend.to_str())
-        # Calls set backend truncation and padding dynamically. Loader options govern both.
-        specification.pop("truncation", None)
-        specification.pop("padding", None)
-        settings["backend"] = specification
-    elif hasattr(tokenizer, "get_vocab"):
-        settings["vocab"] = tokenizer.get_vocab()
+    settings = {"type": f"{kind.__module__}.{kind.__qualname__}"}
+    fingerprint = getattr(tokenizer, "training_fingerprint", None)
+    if callable(fingerprint):
+        value = fingerprint()
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("tokenizer training_fingerprint() must return a nonempty string")
+        return _json_sha256(settings | {"fingerprint": value})
+
+    if not isinstance(tokenizer, PreTrainedTokenizerFast) or not kind.__module__.startswith(
+        "transformers."
+    ):
+        raise TypeError("custom tokenizers must implement training_fingerprint()")
+
+    specification = json.loads(tokenizer.backend_tokenizer.to_str())
+    # Calls set backend truncation and padding dynamically. Loader options govern both.
+    specification.pop("truncation", None)
+    specification.pop("padding", None)
+    settings.update({
+        name: getattr(tokenizer, name, None)
+        for name in (
+            "padding_side", "truncation_side", "all_special_ids", "pad_token_id",
+            "pad_token_type_id", "model_input_names", "split_special_tokens",
+            "special_tokens_map", "add_prefix_space", "add_bos_token", "add_eos_token",
+        )
+    })
+    settings["backend"] = specification
     return _json_sha256(settings)
 
 

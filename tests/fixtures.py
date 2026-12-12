@@ -38,7 +38,13 @@ def offline_model():
         "transformers.PreTrainedModel.from_pretrained",
     )
     with ExitStack() as stack:
-        stack.enter_context(patch.dict(os.environ, {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}))
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+            original = os.environ.get(name)
+            if original is None:
+                stack.callback(os.environ.pop, name, None)
+            else:
+                stack.callback(os.environ.__setitem__, name, original)
+            os.environ[name] = "1"
         for target in blocked:
             stack.enter_context(patch(target, side_effect=AssertionError(f"offline test called {target}")))
         yield

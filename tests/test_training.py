@@ -153,6 +153,92 @@ class TrainingTests(unittest.TestCase):
         self.assertAlmostEqual(parameter.item(), 0.6, places=6)
         self.assertIsNone(parameter.grad)
 
+    def test_zero_grad_scale_fails_without_advancing_scheduler(self):
+        parameter = torch.nn.Parameter(torch.tensor(1.0))
+        optimizer = torch.optim.AdamW([parameter], lr=0.2)
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1 / (step + 1))
+        scaler = torch.amp.GradScaler("cpu", init_scale=0.0)
+        scaler.scale(parameter.square()).backward()
+        parameter.grad.fill_(float("inf"))
+
+        with self.assertRaisesRegex(FloatingPointError, "gradient scale"):
+            train._optimizer_update(
+                optimizer, scheduler, scaler, [parameter], sample_count=2, max_grad_norm=10,
+            )
+        self.assertEqual(scheduler.last_epoch, 0)
+        self.assertEqual(optimizer.state, {})
+        self.assertEqual(parameter.item(), 1.0)
+
+    def test_resume_checks_current_code_and_owning_run_manifest(self):
+        cfg = replace(self.cfg, output_root=self.root, run_id="owned-run")
+        data = _data()
+        owned_dir = artifacts.create_run(cfg, data.manifest)
+        standalone_dir = self.root / "standalone"
+        for run_dir in (owned_dir, standalone_dir):
+            result = train.fit(self.make_model(cfg), data, cfg, run_dir, tokenizer=self.tokenizer)
+            changed_code = artifacts._code_identity() | {"commit": "changed"}
+            with self.subTest(run_dir=run_dir.name):
+                with patch("src.artifacts._code_identity", return_value=changed_code):
+                    with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                        train.fit(
+                            self.make_model(cfg), data, cfg, run_dir, result.last_checkpoint,
+                            tokenizer=self.tokenizer,
+                        )
+                self.assertEqual(
+                    _last(result.last_checkpoint)["identity"]["code"], artifacts._code_identity(),
+                )
+
+    def test_tokenizer_requires_fingerprint_for_opaque_behavior(self):
+        class OpaqueTokenizer:
+            def __init__(self, token):
+                self._token = token
+
+            def __call__(self, text, **options):
+                return {"input_ids": [self._token], "attention_mask": [1]}
+
+            def pad(self, rows, **options):
+                return PreTrainedTokenizerFast.pad(self.delegate, rows, **options)
+
+            def get_vocab(self):
+                return {"a": 17, "b": 27}
+
+        class FingerprintedTokenizer(OpaqueTokenizer):
+            def training_fingerprint(self):
+                return f"constant-token:{self._token}"
+
+        data = _data()
+        rejected = OpaqueTokenizer(17)
+        rejected.delegate = self.tokenizer
+        with self.assertRaisesRegex(TypeError, "training_fingerprint"):
+            train.fit(self.make_model(), data, self.cfg, self.root, tokenizer=rejected)
+        self.assertFalse((self.root / "last.pt").exists())
+
+        original = FingerprintedTokenizer(17)
+        original.delegate = self.tokenizer
+        result = train.fit(self.make_model(), data, self.cfg, self.root, tokenizer=original)
+        changed = FingerprintedTokenizer(27)
+        changed.delegate = self.tokenizer
+        with self.assertRaisesRegex(ValueError, "identity mismatch"):
+            train.fit(
+                self.make_model(), data, self.cfg, self.root, result.last_checkpoint,
+                tokenizer=changed,
+            )
+
+    def test_fast_tokenizer_identity_covers_backend_and_wrapper(self):
+        data = _data()
+        result = train.fit(self.make_model(), data, self.cfg, self.root, tokenizer=self.tokenizer)
+        different_vocab = _tokenizer()
+        different_vocab.add_tokens(["new"])
+        different_wrapper = _tokenizer()
+        different_wrapper.split_special_tokens = True
+        for tokenizer in (different_vocab, different_wrapper):
+            with self.subTest(tokenizer=tokenizer):
+                with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                    train.fit(
+                        self.make_model(), data, self.cfg, self.root, result.last_checkpoint,
+                        tokenizer=tokenizer,
+                    )
+
     def test_epoch_resume_matches_uninterrupted(self):
         cfg = replace(
             self.cfg, training_mode="lora", head_dropout=0.35, epochs=6,

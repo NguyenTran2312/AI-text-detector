@@ -271,6 +271,17 @@ def _code_identity() -> dict:
     }
 
 
+def _training_code_identity(run_dir: Path) -> dict:
+    """Capture current code and check the owning run's recorded code, when present."""
+    code = _code_identity()
+    manifest_path = run_dir / RUN_MANIFEST_NAME
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or manifest.get("code") != code:
+            raise ValueError(f"run manifest code identity mismatch: {manifest_path}")
+    return code
+
+
 def _environment_identity() -> dict:
     return {
         "python": platform.python_version(),
