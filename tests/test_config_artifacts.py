@@ -92,7 +92,9 @@ class ConfigArtifactTests(unittest.TestCase):
         )
         commit = self.git(repo, "rev-parse", "HEAD")
         tracked.write_text(f"version = 2  # {private_code}\n", encoding="utf-8")
-        untracked = src / "implementation.py"
+        utils = repo / "utils"
+        utils.mkdir()
+        untracked = utils / "implementation.py"
         untracked.write_text("implementation = 1\n", encoding="utf-8")
 
         self.config["batch_size"] = 12
@@ -163,6 +165,42 @@ class ConfigArtifactTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cli_help_has_no_execution_imports_or_writes(self):
+        script = """
+import os
+import runpy
+import sys
+
+
+def reject_side_effect(event, args):
+    if event == "open" and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+        raise RuntimeError(f"unexpected file write: {args[0]}")
+    if event in {"os.mkdir", "os.remove", "os.rename", "os.rmdir", "socket.connect"}:
+        raise RuntimeError(f"unexpected side effect: {event}")
+
+
+sys.modules.update(dict.fromkeys((
+    "ablation", "src.dataset", "pandas", "polars", "torch", "transformers",
+    "sklearn", "wandb", "nltk", "lightgbm", "optuna", "groq",
+)))
+sys.addaudithook(reject_side_effect)
+sys.argv = [sys.argv[1], "--help"]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        cli = Path(__file__).resolve().parents[1] / "cli.py"
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(cli)],
+            cwd=self.root,
+            env=dict(os.environ, PYTHONIOENCODING="cp1252"),
+            capture_output=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage:", result.stdout)
+        self.assertIn("--help", result.stdout)
+        self.assertIn("Điều khiển Huấn luyện", result.stdout)
+        self.assertEqual(list(self.root.iterdir()), [])
 
     @staticmethod
     def read_strict_json(path):

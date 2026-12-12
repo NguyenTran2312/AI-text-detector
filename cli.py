@@ -1,20 +1,8 @@
 # -*- coding: utf-8 -*-
 # run_cli.py
 import argparse
-import os
 import sys
-import pandas as pd
-import polars as pl
-import torch
-from transformers import AutoTokenizer
-from sklearn.model_selection import train_test_split
 
-# Nạp các module cốt lõi từ project
-from configs.config import CFG
-from src.dataset import TextDetectionDataset, InferenceDataset
-from ablation import AblationConfig, run_single, seed_everything
-import warnings
-warnings.filterwarnings("ignore", message="Failed to load")
 
 def parse_args():
     parser = argparse.ArgumentParser(description="🚀 CLI Điều khiển Huấn luyện Đơn lẻ AI Text Detector")
@@ -49,6 +37,19 @@ def parse_args():
 
 def main():
     args = parse_args()
+
+    import warnings
+
+    import pandas as pd
+    import polars as pl
+    from sklearn.model_selection import train_test_split
+    from transformers import AutoTokenizer
+
+    from ablation import AblationConfig, run_single, seed_everything
+    from configs.config import CFG
+    from src.dataset import InferenceDataset, TextDetectionDataset
+
+    warnings.filterwarnings("ignore", message="Failed to load")
     
     # 1. Ghi đè các cấu hình toàn cục vào lớp CFG dựa trên tham số terminal
     CFG.MODEL_NAME = args.model_name
@@ -127,5 +128,8 @@ def main():
     print(f"  * FPR@95%   : {result['fpr_at_95tpr']:.4f}")
 
 if __name__ == "__main__":
+    # Redirected Windows stdout may use a legacy encoding for Vietnamese help text.
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     main()
     

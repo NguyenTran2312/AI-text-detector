@@ -95,19 +95,12 @@ def _git(*args: str) -> bytes:
 
 
 def _is_implementation_file(path: Path) -> bool:
-    code_suffixes = {".py", ".pyi", ".ipynb", ".sh", ".ps1", ".bat"}
-    config_suffixes = {".json", ".toml", ".yaml", ".yml", ".ini"}
-    if path.name == RUN_MANIFEST_NAME:
-        return False
-    if len(path.parts) == 1:
-        return (
-            path.suffix in code_suffixes | config_suffixes
-            or path.match("requirements*.txt")
-            or path.name == ".gitignore"
-        )
-    if path.parts[0] in {"src", "tests", "notebooks"}:
-        return path.suffix in code_suffixes
-    return path.parts[0] in {".github", "configs"} and path.suffix in code_suffixes | config_suffixes
+    suffix = path.suffix.lower()
+    if suffix in {".py", ".pyi", ".ipynb", ".sh", ".ps1", ".bat", ".toml", ".yaml", ".yml", ".ini"}:
+        return True
+    if suffix == ".json":
+        return len(path.parts) == 1 or path.parts[0] in {".github", "configs"}
+    return path.name in {".gitignore", ".gitattributes"} or path.match("requirements*.txt")
 
 
 def _code_identity() -> dict:
@@ -121,7 +114,8 @@ def _code_identity() -> dict:
     unstaged = _git(*diff_args, *paths)
     diff = sha256(sha256(staged).digest() + sha256(unstaged).digest())
     count = 0
-    for name in sorted(_git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")):
+    untracked = _git("ls-files", "--others", "--exclude-standard", "-z", *paths)
+    for name in sorted(untracked.split(b"\0")):
         if not name:
             continue
         relative = Path(os.fsdecode(name))
