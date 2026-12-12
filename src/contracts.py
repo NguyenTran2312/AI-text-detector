@@ -82,6 +82,7 @@ class ThresholdArtifact:
     calibration_hash: str
     model_hash: str
     achieved_rates: dict
+    algorithm_version: int = 1
 
 
 @dataclass(frozen=True)
