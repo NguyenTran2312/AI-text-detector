@@ -12,8 +12,7 @@ from src.contracts import Record
 
 class _TokenizedRecords(Dataset):
     def __init__(self, records: Sequence[Record], tokenizer, max_len: int):
-        # Transitional adapter for the legacy DataFrame callers in CLI, ablation, and reports.
-        self._rows = tuple(records.to_dict("records") if hasattr(records, "columns") else records)
+        self._rows = tuple(records)
         self.tokenizer = tokenizer
         self.max_len = max_len
 
@@ -21,8 +20,7 @@ class _TokenizedRecords(Dataset):
         return len(self._rows)
 
     def _value(self, index, field):
-        row = self._rows[index]
-        return row.get(field) if isinstance(row, dict) else getattr(row, field, None)
+        return getattr(self._rows[index], field, None)
 
     def __getitem__(self, index):
         encoded = self.tokenizer(
@@ -102,23 +100,6 @@ def make_loader(
         generator=generator,
         collate_fn=MultiTaskDataCollator(tokenizer, pad_to_multiple_of),
     )
-
-
-def make_loaders(
-    train_ds, val_ds, target_ds, dev_ds, test_ds, submit_ds, tokenizer, use_dev_x15: bool,
-    *, batch_size: int = 128, num_workers: int = 0, pin_memory: bool = False,
-):
-    """Compatibility entry point for the legacy ablation callers."""
-    loader_options = {"num_workers": num_workers, "pin_memory": pin_memory, "pad_to_multiple_of": 8}
-    train = make_loader(train_ds, tokenizer, batch_size=batch_size, shuffle=True, **loader_options)
-    target = None
-    if use_dev_x15:
-        target = make_loader(target_ds, tokenizer, batch_size=batch_size, shuffle=True, **loader_options)
-    validation, dev, test, submission = (
-        make_loader(dataset, tokenizer, batch_size=batch_size * 2, **loader_options)
-        for dataset in (val_ds, dev_ds, test_ds, submit_ds)
-    )
-    return train, validation, target, dev, test, submission
 
 
 def tokenizer_sha256(tokenizer):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from importlib.metadata import distributions
@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 from typing import BinaryIO, TYPE_CHECKING
 
-from configs.config import validate_config
+from configs.config import config_snapshot, validate_config
 from src.contracts import PipelineConfig
 
 if TYPE_CHECKING:
@@ -243,9 +243,7 @@ def create_run(
     """Create a run directory exclusively and save its provenance."""
     validate_config(cfg)
     output_root = cfg.output_root.resolve()
-    config = asdict(cfg)
-    config["output_root"] = str(output_root)
-    config["paths"] = {role: str(path.resolve()) for role, path in cfg.paths.items()}
+    config = config_snapshot(cfg)
     identity = {
         "config": config,
         "code": _code_identity(),

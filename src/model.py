@@ -1,9 +1,9 @@
 """Construct the CLS detector from a local architecture and optional encoder weights."""
 
+import json
 import logging
 from pathlib import Path
 
-import numpy as np
 import torch
 from torch import nn
 from transformers import AutoConfig, AutoModel
@@ -82,10 +82,7 @@ class DANN_TextDetector(nn.Module):
 
     def extract_features(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         """Return the first-token representation with the supplied attention mask."""
-        outputs = self.transformer(
-            input_ids=input_ids, attention_mask=attention_mask, return_dict=True,
-        )
-        return outputs.last_hidden_state[:, 0, :]
+        return cls_features(self.transformer, input_ids, attention_mask)
 
     def forward(
         self, input_ids: torch.Tensor, attention_mask: torch.Tensor,
@@ -105,23 +102,31 @@ def _binary_head(input_size: int, hidden_size: int, dropout: float) -> nn.Sequen
     )
 
 
-def build_detector(
-    cfg: PipelineConfig, backbone_config: dict, initial_weights: Path | None, *,
-    require_complete_backbone_config: bool = False,
+def cls_features(
+    encoder: nn.Module, input_ids: torch.Tensor, attention_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Read the first-token representation from the supplied masked batch."""
+    outputs = encoder(input_ids=input_ids, attention_mask=attention_mask, return_dict=True)
+    return outputs.last_hidden_state[:, 0, :]
+
+
+def build_encoder(
+    backbone_config: dict, initial_weights: Path | None, *, require_complete_config: bool = False,
 ) -> nn.Module:
-    """Build offline from a Transformers config and a raw encoder state_dict, if supplied."""
-    validate_config(cfg)
+    """Construct the local Transformer and optionally restore raw encoder tensors."""
     if not isinstance(backbone_config, dict) or not isinstance(backbone_config.get("model_type"), str):
         raise ValueError("backbone_config must contain a Transformers model_type")
     config_fields = backbone_config.copy()
     model_type = config_fields.pop("model_type")
     encoder_config = AutoConfig.for_model(model_type, **config_fields)
-    if require_complete_backbone_config:
-        normalized = encoder_config.to_dict()
-        different = normalized.keys() ^ backbone_config.keys()
+    if require_complete_config:
+        # Transformers uses integer id2label keys in memory and string keys in JSON.
+        normalized = json.loads(json.dumps(encoder_config.to_dict(), allow_nan=False))
+        serialized = json.loads(json.dumps(backbone_config, allow_nan=False))
+        different = normalized.keys() ^ serialized.keys()
         different.update(
-            field for field in normalized.keys() & backbone_config.keys()
-            if normalized[field] != backbone_config[field]
+            field for field in normalized.keys() & serialized.keys()
+            if normalized[field] != serialized[field]
         )
         if different:
             fields = ", ".join(sorted(different))
@@ -130,6 +135,18 @@ def build_detector(
     if initial_weights is not None:
         state_dict = torch.load(Path(initial_weights), map_location="cpu", weights_only=True)
         encoder.load_state_dict(state_dict, strict=True)
+    return encoder
+
+
+def build_detector(
+    cfg: PipelineConfig, backbone_config: dict, initial_weights: Path | None, *,
+    require_complete_backbone_config: bool = False,
+) -> nn.Module:
+    """Build the trainable detector using a local architecture and optional encoder weights."""
+    validate_config(cfg)
+    encoder = build_encoder(
+        backbone_config, initial_weights, require_complete_config=require_complete_backbone_config,
+    )
     detector = DANN_TextDetector(encoder, cfg)
     counts = describe_model(detector)["parameter_counts"]
     logger.info(
@@ -150,27 +167,3 @@ def describe_model(model: nn.Module) -> dict:
         "detector_config": dict(model._detector_config),
         "parameter_counts": {"total": total, "trainable": trainable, "optimizer": trainable},
     }
-
-
-def load_pretrained_detector(
-    model_name: str, *, dropout: float = 0.3, use_dann: bool = True, allow_download: bool = False,
-) -> nn.Module:
-    """Acquire an encoder explicitly for the legacy ablation entry point."""
-    target_modules = (
-        ("query_proj", "value_proj") if "deberta" in model_name.lower() else ("query", "value")
-    )
-    cfg = PipelineConfig(
-        backbone=model_name, lora_target_modules=target_modules, head_dropout=dropout, use_dann=use_dann,
-    )
-    validate_config(cfg)
-    encoder = AutoModel.from_pretrained(
-        model_name, local_files_only=not allow_download, trust_remote_code=False,
-    )
-    return DANN_TextDetector(encoder, cfg)
-
-
-def compute_lambda(epoch: int, batch_idx: int, num_batches: int,
-                   total_epochs: int, gamma: float = 10.0) -> float:
-    """Increase the gradient reversal coefficient from zero toward one."""
-    p = (epoch * num_batches + batch_idx) / (total_epochs * num_batches)
-    return 2.0 / (1.0 + np.exp(-gamma * p)) - 1.0

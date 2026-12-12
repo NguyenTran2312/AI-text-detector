@@ -1,19 +1,32 @@
 """Load validated project configuration without importing the model stack."""
 
-from dataclasses import fields
+from dataclasses import asdict, fields
 import json
 import math
-import os
 from pathlib import Path
 import re
 
-from src.contracts import DEVELOPMENT_ROLES, INPUT_ROLES, SPLIT_ROLES, PipelineConfig
+from src.contracts import BASELINE_BACKENDS, DEVELOPMENT_ROLES, INPUT_ROLES, SPLIT_ROLES, PipelineConfig
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _RUN_ID = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?")
 _WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
     f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)
 }
+
+
+_ENCODER_ASSET_PATHS = ("tokenizer_path", "backbone_config_path", "initial_weights_path")
+
+
+def config_snapshot(cfg: PipelineConfig) -> dict:
+    """Serialize resolved local paths consistently in provenance and checkpoints."""
+    config = asdict(cfg)
+    config["output_root"] = str(cfg.output_root.resolve())
+    config["paths"] = {role: str(path.resolve()) for role, path in cfg.paths.items()}
+    for field in _ENCODER_ASSET_PATHS:
+        if config[field] is not None:
+            config[field] = str(config[field].resolve())
+    return config
 
 
 def load_config(path: Path, overrides: dict) -> PipelineConfig:
@@ -55,6 +68,10 @@ def load_config(path: Path, overrides: dict) -> PipelineConfig:
     else:
         options["output_root"] = _PROJECT_ROOT / PipelineConfig().output_root
 
+    for field in _ENCODER_ASSET_PATHS:
+        if options.get(field) is not None:
+            options[field] = _local_path(options[field], path.parent, field)
+
     cfg = PipelineConfig(**options)
     validate_config(cfg, require_experiment_fields=True)
     return cfg
@@ -65,6 +82,22 @@ def validate_config(cfg: PipelineConfig, *, require_experiment_fields: bool = Fa
     _role_mapping(cfg.paths, INPUT_ROLES, "paths")
     if any(not isinstance(path, Path) for path in cfg.paths.values()):
         raise ValueError("paths must contain Path values")
+    if any(
+        getattr(cfg, field) is not None and not isinstance(getattr(cfg, field), Path)
+        for field in _ENCODER_ASSET_PATHS
+    ):
+        raise ValueError("encoder asset paths must be local Path values")
+    if type(cfg.allow_random_init) is not bool:
+        raise ValueError("allow_random_init must be a boolean")
+    if cfg.initial_weights_path is not None and cfg.allow_random_init:
+        raise ValueError("choose either initial_weights_path or allow_random_init")
+    if cfg.baseline_kind is not None and (
+        not isinstance(cfg.baseline_kind, str) or cfg.baseline_kind not in BASELINE_BACKENDS
+    ):
+        raise ValueError("unsupported baseline_kind")
+    _number(cfg.baseline_c, "baseline_c", minimum=0, inclusive_minimum=False)
+    if not math.isfinite(1 / cfg.baseline_c):
+        raise ValueError("baseline_c must have a finite reciprocal")
     if not isinstance(cfg.output_root, Path):
         raise ValueError("output_root must be a Path")
     if cfg.run_id is not None and (
@@ -196,50 +229,3 @@ def _number(
         or (exclusive_maximum is not None and value >= exclusive_maximum)
     ):
         raise ValueError(f"{name} must be a finite number in the allowed range")
-
-
-# Legacy entry points still import CFG until they migrate to PipelineConfig.
-class CFG:
-    # ── Đường dẫn dữ liệu ────────────────────────────────────────────────────
-    TRAIN_PATH          = "/workspace/data/cleaned_text_data.jsonl"
-    DEV_PATH            = "/workspace/data/subtaskA_dev_monolingual.jsonl"
-    TEST_LABELED_PATH   = "/workspace/data/subtaskA_monolingual_labeled.jsonl"
-    TEST_UNLABELED_PATH = "/workspace/data/subtaskA_monolingual_unlabeled.jsonl"
-
-    # ── Model ─────────────────────────────────────────────────────────────────
-    MODEL_NAME   = "roberta-base"
-    MAX_LEN      = 256
-    NUM_CLASSES  = 2   # 0: Human, 1: Machine
-    NUM_DOMAINS  = 2   # 0: Source (train), 1: Target (dev)
-
-    # ── Training (TỐI ƯU CHO RTX 5090 32GB VRAM) ─────────────────────────────
-    # Thử nghiệm với 128. Nếu máy chạy êm và VRAM vẫn còn trống nhiều (xem bằng nvidia-smi),
-    # bạn có thể mạnh dạn đẩy lên 256. Nếu báo lỗi "CUDA Out of Memory", hãy lùi về 128 hoặc 96.
-    BATCH_SIZE  = 128  
-    ACCUM_STEPS = 2
-    EPOCHS       = 3
-    PATIENCE     = 1
-    VAL_SIZE     = 0.2
-    SEED         = 42
-
-    # ── Tối ưu phần cứng (16 vCPU) ────────────────────────────────────────────
-    NUM_WORKERS = 12
-    PIN_MEMORY  = True
-
-    # ── Cố định (không tune trong ablation) ───────────────────────────────────
-    WEIGHT_DECAY = 0.01
-    GRAD_CLIP    = 1.0
-
-    # ── Logging ───────────────────────────────────────────────────────────────
-    LOG_EVERY_N_STEPS  = 50
-    HIST_EVERY_N_EPOCH = 1
-
-    # ── W&B ───────────────────────────────────────────────────────────────────
-    WANDB_PROJECT = "ai-text-detector-ablation"
-    WANDB_ENTITY  = None
-
-    # ── Output dirs ───────────────────────────────────────────────────────────
-    BASE_DIR  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    PLOT_DIR  = os.path.join(BASE_DIR, "outputs", "plots")
-    CKPT_DIR  = os.path.join(BASE_DIR, "outputs", "checkpoints")
-    SUB_DIR   = os.path.join(BASE_DIR, "outputs", "submissions")

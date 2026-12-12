@@ -266,40 +266,6 @@ class DatasetTests(unittest.TestCase):
         self.assertNotIn("labels_class", target_batch)
 
 
-    def test_legacy_runner_forwards_configured_batch_size(self):
-        import ast
-        from types import SimpleNamespace
-
-        from src.dataset import make_loaders
-
-        class StopAtModelBoundary(Exception):
-            pass
-
-        observed = []
-
-        def capture_loaders(*args, **kwargs):
-            observed.extend(loader.batch_size for loader in make_loaders(*args, **kwargs))
-            raise StopAtModelBoundary
-
-        # Execute the production entry point without importing the historical runner's
-        # optional logging and plotting stack or reaching model construction.
-        path = Path(__file__).resolve().parents[1] / "ablation.py"
-        source = ast.parse(path.read_text(encoding="utf-8"))
-        function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "run_single")
-        namespace = {
-            "AblationConfig": object,
-            "CFG": SimpleNamespace(BATCH_SIZE=3),
-            "make_loaders": capture_loaders,
-            "seed_everything": lambda: None,
-            "print": lambda *args: None,
-        }
-        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
-        run_cfg = SimpleNamespace(run_id="fixture", model_name="fixture", description="fixture", use_dev_x15=True)
-        with self.assertRaises(StopAtModelBoundary):
-            namespace["run_single"](run_cfg, *([[0]] * 6), tokenizer=None)
-        self.assertEqual([3, 6, 3, 6, 6, 6], observed)
-
-
 
 class NotebookTests(unittest.TestCase):
     def test_wrapper_imports_are_pure_and_share_preparation(self):

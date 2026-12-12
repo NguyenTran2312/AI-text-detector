@@ -156,9 +156,10 @@ class ConfigArtifactTests(unittest.TestCase):
             [
                 sys.executable, "-B", "-c",
                 "import sys; "
-                "sys.modules.update(dict.fromkeys(('torch','transformers','peft','pandas'))); "
-                "from configs.config import CFG, load_config; "
-                "from src.artifacts import create_run, write_json_atomic",
+                "sys.modules.update(dict.fromkeys(('torch','transformers','peft','pandas','sklearn','wandb'))); "
+                "from configs.config import PipelineConfig, load_config; "
+                "from src.artifacts import create_run, write_json_atomic; "
+                "from ablation import run_experiments",
             ],
             env=env,
             capture_output=True,

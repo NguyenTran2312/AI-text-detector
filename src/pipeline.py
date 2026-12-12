@@ -11,16 +11,18 @@ from src.artifacts import (
     _directory_lock, _file_sha256, _json_sha256, _read_training_checkpoint, _verify_training_best,
     create_run, publish_directory, read_json, read_run_manifest, write_json_atomic,
 )
-from src.contracts import ModelBundle, PipelineConfig, PreparedData, Record, SPLIT_ROLES, TrainingResult
+from src.contracts import (
+    DANN_UNAVAILABLE, ModelBundle, PipelineConfig, PreparedData, Record, SPLIT_ROLES, TrainingResult,
+)
 from src.data import get_split, prepare_data
 from src.inference import (
-    PROTOCOL, THRESHOLD, _score_encoder, attach_threshold, export_encoder_bundle,
-    get_threshold, load_bundle, require_output_outside_bundle,
+    PROTOCOL, THRESHOLD, _score_verified, attach_threshold, export_encoder_bundle, get_threshold,
+    load_bundle, require_calibration_protocol, require_output_outside_bundle,
 )
 
 _PREPARED_MANIFEST = "manifest.json"
 _ROLES = (*SPLIT_ROLES, "predict")
-TRAIN_ROLES = ("train", "validation", "adaptation")
+TRAIN_ROLES = ("train", "validation")
 
 
 def run_prepare(cfg: PipelineConfig, output: Path) -> Path:
@@ -76,15 +78,18 @@ def run_train(
     allow_random_init: bool = False,
 ) -> TrainingResult:
     """Fit an encoder with explicit local inputs and an owned epoch-boundary checkpoint."""
+    validate_config(cfg)
+    if cfg.use_dann:
+        raise ValueError(DANN_UNAVAILABLE)
+    if cfg.baseline_kind is not None:
+        raise ValueError("run_train fits the encoder head; use the experiment runner for baseline_kind")
+
     import torch
 
     from src.dataset import tokenizer_sha256
     from src.model import build_detector
     from src.train import fit
 
-    validate_config(cfg)
-    if cfg.use_dann:
-        raise ValueError("DANN is unavailable in the encoder pipeline until the adaptation gate")
     if resume_from is not None:
         if initial_weights is not None or allow_random_init:
             raise ValueError("resume uses the original initialization recorded in the owning run")
@@ -131,11 +136,11 @@ def _managed_run_manifest(run_dir: Path, data: PreparedData) -> dict:
 
 
 def freeze_model_bundle(
-    cfg: PipelineConfig, data: PreparedData, result: TrainingResult, *, tokenizer,
+    cfg: PipelineConfig, data: PreparedData, result: TrainingResult, *,
+    tokenizer, for_selection: bool = False,
 ) -> ModelBundle:
     """Freeze the selected checkpoint, run config, shortlist, and calibration protocol."""
     from src.dataset import tokenizer_sha256
-    from src.evaluate import THRESHOLD_ALGORITHM_VERSION
 
     if cfg.calibration_fpr_budget is None:
         raise ValueError("a calibration FPR budget is required to freeze the experiment protocol")
@@ -175,23 +180,32 @@ def freeze_model_bundle(
             "selection_metric": config["selection_metric"],
             "validation_value": result.best_metric,
         }],
+        **calibration_protocol(data, cfg.calibration_fpr_budget),
+    }
+    return export_encoder_bundle(
+        run_dir / "model", result.best_checkpoint, tokenizer=tokenizer,
+        max_len=config["max_len"], protocol=protocol, for_selection=for_selection,
+    )
+
+
+def calibration_protocol(data: PreparedData, budget: float) -> dict:
+    """Bind a selection protocol to the canonical prepared data and calibrated rule."""
+    from src.evaluate import THRESHOLD_ALGORITHM_VERSION
+
+    return {
         "data_manifest_sha256": _json_sha256(data.manifest),
         "split_sha256": data.manifest["split_sha256"],
         "split_hashes": data.manifest["split_hashes"],
         "calibration": {
             "algorithm": "maximize_tpr_at_empirical_fpr_budget",
             "algorithm_version": THRESHOLD_ALGORITHM_VERSION,
-            "fpr_budget": config["calibration_fpr_budget"],
+            "fpr_budget": budget,
         },
     }
-    return export_encoder_bundle(
-        run_dir / "model", result.best_checkpoint, tokenizer=tokenizer,
-        max_len=config["max_len"], protocol=protocol,
-    )
 
 
 def _frozen_data(bundle: ModelBundle, prepared: Path, role: str) -> tuple[PreparedData, dict]:
-    protocol = read_json(bundle.root / PROTOCOL)
+    protocol = require_calibration_protocol(bundle)
     if role not in protocol["split_hashes"]:
         raise ValueError(f"frozen experiment protocol has no {role} split")
     data = load_prepared(prepared, (role,))
@@ -216,7 +230,7 @@ def run_calibrate(model_root: Path, prepared: Path, output: Path) -> ModelBundle
     data, protocol = _frozen_data(model, prepared, "calibration")
     records = get_split(data, "calibration")
     rule = choose_threshold(
-        _score_encoder(model, records), {row.id: row.label for row in records},
+        _score_verified(model, records), {row.id: row.label for row in records},
         protocol["calibration"]["fpr_budget"], model.manifest["model_hash"],
         protocol["split_hashes"]["calibration"],
     )
@@ -232,7 +246,7 @@ def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
     require_output_outside_bundle(output, bundle)
     data, protocol = _frozen_data(bundle, prepared, "final_test")
     records = get_split(data, "final_test")
-    scores = _score_encoder(bundle, records)
+    scores = _score_verified(bundle, records)
     report = evaluate_scores(scores, records, rule)
     final_hash = protocol["split_hashes"]["final_test"]
     event_id = str(uuid4())
@@ -281,7 +295,7 @@ def run_predict(
     records = get_split(data, "predict")
     if not records:
         raise ValueError("prediction input has no records")
-    scores = _score_encoder(bundle, records)
+    scores = _score_verified(bundle, records)
     with publish_directory(output) as path:
         write_json_atomic(path / "predictions.json", {
             "schema_version": 1,

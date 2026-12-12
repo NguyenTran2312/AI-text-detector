@@ -61,11 +61,12 @@ def _run(args):
     if args.command == "prepare":
         return run_prepare(load_config(args.config, {}), args.output)
     if args.command == "train":
+        from src.contracts import DANN_UNAVAILABLE
         from src.inference import _local_tokenizer, _require_exportable_tokenizer
 
         cfg = load_config(args.config, {})
         if cfg.use_dann:
-            raise ValueError("DANN is unavailable in the encoder pipeline until the adaptation gate")
+            raise ValueError(DANN_UNAVAILABLE)
         if args.resume_from is not None and (args.resume_from.resolve().parent / "model").exists():
             raise ValueError("the owning run already published its frozen model bundle")
         data = load_prepared(args.prepared, TRAIN_ROLES)

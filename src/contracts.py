@@ -7,6 +7,17 @@ from typing import Literal
 DEVELOPMENT_ROLES = ("train", "validation", "calibration")
 SPLIT_ROLES = (*DEVELOPMENT_ROLES, "final_test", "adaptation")
 INPUT_ROLES = (*SPLIT_ROLES, "development", "predict")
+BASELINE_BACKENDS = {
+    "tfidf_word": "tfidf_lr",
+    "tfidf_char": "tfidf_lr",
+    "majority": "diagnostic",
+    "length": "diagnostic",
+    "frozen_features_lr": "frozen_features_lr",
+}
+DANN_UNAVAILABLE = (
+    "DANN is unavailable. Set use_dann=false to run source-only training. "
+    "Adaptation requires an independent unlabeled target pool and a verified trainer."
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +52,12 @@ class PipelineConfig:
     calibration_fpr_budget: float | None = None
     output_root: Path = Path("outputs/runs")
     run_id: str | None = None
+    baseline_kind: str | None = None
+    baseline_c: float = 1.0
+    tokenizer_path: Path | None = None
+    backbone_config_path: Path | None = None
+    initial_weights_path: Path | None = None
+    allow_random_init: bool = False
 
 
 @dataclass(frozen=True)
@@ -97,5 +114,5 @@ class TrainingResult:
 @dataclass(frozen=True)
 class ModelBundle:
     root: Path
-    backend: Literal["encoder", "tfidf_lr", "diagnostic"]
+    backend: Literal["encoder", "tfidf_lr", "diagnostic", "frozen_features_lr"]
     manifest: dict
