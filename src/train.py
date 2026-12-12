@@ -64,6 +64,8 @@ def fit(
         raise ValueError("resume_from must be the run directory's last.pt")
 
     with _training_lock(run_dir):
+        if require_run_manifest and resume_from is not None and (run_dir / "model").exists():
+            raise ValueError("the owning run already published its frozen model bundle")
         if resume_from is None and last_checkpoint.exists():
             raise FileExistsError(f"training checkpoint already exists: {last_checkpoint}")
         identity = _training_identity(

@@ -1,5 +1,7 @@
 # Verified on CPython 3.14.10, Windows x64, with PyTorch CPU.
-# Install with --extra-index-url https://download.pytorch.org/whl/cpu.
+# PyTorch +cpu wheels are distributed at https://download.pytorch.org/whl/cpu.
+# Offline validation uses an existing environment with these pins.
+# The lock lists tested versions. CUDA and other Python/platform combinations were not verified.
 accelerate==1.16.0
 annotated-doc==0.0.7
 annotated-types==0.8.0

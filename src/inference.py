@@ -109,10 +109,23 @@ def load_bundle(root: Path) -> ModelBundle:
             raise ValueError("invalid scoring-only fit provenance")
     else:
         _validate_protocol(protocol, manifest["model_hash"], require_registration=backend != "encoder")
+    if backend == "encoder":
+        _validate_encoder_checkpoint(protocol, manifest["model_hash"], files[DETECTOR])
     if stage == "calibrated":
         if manifest.get("parent_model_hash") != manifest["model_hash"]:
             raise ValueError("calibrated bundle's parent model identity mismatch")
         _validate_threshold(read_json(root / THRESHOLD), protocol, manifest["model_hash"])
+        if "calibration_completion" in manifest:
+            parent = {key: value for key, value in manifest.items()
+                      if key not in ("parent_model_hash", "calibration_completion")}
+            parent["stage"] = "model"
+            parent["files"] = {name: digest for name, digest in files.items() if name != THRESHOLD}
+            if manifest["calibration_completion"] != _calibration_completion(
+                parent, protocol["split_hashes"]["calibration"],
+            ):
+                raise ValueError("calibration completion does not match the parent model manifest or split")
+    elif "calibration_completion" in manifest:
+        raise ValueError("calibration completion requires a calibrated bundle")
     return ModelBundle(root, backend, manifest)
 
 
@@ -176,6 +189,24 @@ def _validate_protocol(protocol: dict, model_hash: str, *, require_registration:
             or fit.get("config") != config
         ):
             raise ValueError("registered model does not match the frozen shortlist")
+
+
+def _validate_encoder_checkpoint(protocol: dict, model_hash: str, detector_digest: str) -> None:
+    if protocol.get("eligibility") == _FIT_ONLY:
+        digests = [protocol["fit"].get("checkpoint_sha256")]
+    elif "selected_run_id" in protocol:
+        digests = [
+            entry.get("checkpoint_sha256") for entry in protocol["shortlist"]
+            if entry.get("run_id") == protocol["selected_run_id"]
+        ]
+        digests.append(protocol["fit"].get("checkpoint_sha256"))
+    else:
+        digests = [
+            entry.get("checkpoint_sha256") for entry in protocol["shortlist"]
+            if entry.get("model_hash") == model_hash
+        ]
+    if not digests or any(digest != detector_digest for digest in digests):
+        raise ValueError("encoder checkpoint hash mismatch with verified detector member")
 
 
 def _require_registration(protocol: dict) -> None:
@@ -275,6 +306,8 @@ def export_encoder_bundle(
                 "run_manifest_sha256": protocol["run_manifest_sha256"],
                 **protocol["shortlist"][0],
             }
+            if "training_completion" in protocol:
+                fit["training_completion"] = protocol["training_completion"]
             bundle = seal_fit_bundle(output, "encoder", fit)
         else:
             files = _scoring_hashes(output)
@@ -343,6 +376,16 @@ def require_calibration_protocol(bundle: ModelBundle) -> dict:
     return protocol
 
 
+def _calibration_completion(parent_manifest: dict, split_digest: str) -> dict:
+    return {
+        "status": "complete",
+        "parents": {
+            "model_manifest_sha256": _json_sha256(parent_manifest),
+            "calibration_split_sha256": split_digest,
+        },
+    }
+
+
 def attach_threshold(root: Path, parent: ModelBundle, rule: ThresholdArtifact) -> ModelBundle:
     """Copy the verified scoring assets and freeze a threshold in a child directory."""
     parent = load_bundle(parent.root)
@@ -358,6 +401,7 @@ def attach_threshold(root: Path, parent: ModelBundle, rule: ThresholdArtifact) -
         files[THRESHOLD] = _file_sha256(output / THRESHOLD)
         write_json_atomic(output / MANIFEST, parent.manifest | {
             "stage": "calibrated", "files": files, "parent_model_hash": model_hash,
+            "calibration_completion": _calibration_completion(parent.manifest, rule.calibration_hash),
         })
         bundle = load_bundle(output)
     return ModelBundle(Path(root).resolve(), bundle.backend, bundle.manifest)

@@ -388,10 +388,17 @@ def _allocate(rows, components, id_conflicts, label_conflicts, explicit, cfg, qu
     official_overlap = {}
     for indices in components:
         members = [rows[index] for index in indices]
-        group_id = "derived:" + _digest({
+        identity = {
             "ids": sorted({row.record.id for row in members if row.record.id}),
             "original_aliases": sorted({alias for row in members for alias in row.group_keys}),
-        })
+        }
+        if not (identity["ids"] or identity["original_aliases"]):
+            # These rejected rows have no usable identifier. Their origins distinguish components.
+            identity["rejected_origins"] = sorted(
+                (row.origin["input_role"], row.origin["line"], row.origin["raw_sha256"])
+                for row in members
+            )
+        group_id = "derived:" + _digest(identity)
         official = _official(rows, indices)
         survivors = []
         for index in indices:

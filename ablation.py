@@ -10,7 +10,7 @@ import sys
 
 from configs.config import config_snapshot, load_config
 from src.artifacts import _code_identity, _json_sha256, publish_directory, read_json, write_json_atomic
-from src.baselines import fit_baseline, local_encoder_inputs
+from src.baselines import fit_baseline, local_encoder_inputs, tfidf_fit_parameters
 from src.contracts import DANN_UNAVAILABLE, ModelBundle, PipelineConfig, PreparedData, ThresholdArtifact
 from src.data import get_split
 from src.inference import PROTOCOL, register_model_bundle, score_records
@@ -168,7 +168,9 @@ def _plan_candidates(configs: tuple[PipelineConfig, ...]) -> tuple:
             options = _ENCODER_OPTIONS + (_LORA_OPTIONS if cfg.training_mode == "lora" else ())
             tuning = {key: config[key] for key in options}
         elif kind != "majority":
-            tuning = {"baseline_c": cfg.baseline_c}
+            tuning = {"baseline_c": float(cfg.baseline_c)}
+            if (tfidf := tfidf_fit_parameters(kind)) is not None:
+                tuning["tfidf"] = tfidf
         if kind in (None, "frozen_features_lr"):
             if cfg.backbone != "roberta-base":
                 raise ValueError(_CORE_BACKBONE_ERROR)

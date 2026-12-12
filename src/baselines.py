@@ -24,6 +24,25 @@ _TFIDF = {
 }
 
 
+def tfidf_fit_parameters(kind: str | None) -> dict | None:
+    """Return the effective TF-IDF recipe shared by candidate registration and fitting."""
+    if kind not in _TFIDF:
+        return None
+    return _TFIDF[kind] | {
+        "max_features": 10_000,
+        "lowercase": True,
+        "strip_accents": None,
+        "stop_words": None,
+        "min_df": 1,
+        "max_df": 1.0,
+        "binary": False,
+        "norm": "l2",
+        "use_idf": True,
+        "smooth_idf": True,
+        "sublinear_tf": False,
+    }
+
+
 def local_encoder_inputs(cfg: PipelineConfig) -> tuple:
     """Read the explicit local encoder assets and fingerprint their scoring identities."""
     if cfg.tokenizer_path is None or cfg.backbone_config_path is None:
@@ -83,10 +102,12 @@ def fit_baseline(kind: str, records: tuple[Record, ...], cfg: PipelineConfig, ru
             if kind in _TFIDF:
                 from sklearn.feature_extraction.text import TfidfVectorizer
 
-                vectorizer = TfidfVectorizer(**_TFIDF[kind])
+                parameters = tfidf_fit_parameters(kind)
+                vectorizer = TfidfVectorizer(**parameters)
                 features = vectorizer.fit_transform(row.text for row in records)
                 info["vectorizer"] = {
-                    "vocabulary": vectorizer.vocabulary_,
+                    "parameters": parameters,
+                    "vocabulary": {term: int(index) for term, index in vectorizer.vocabulary_.items()},
                     "idf": vectorizer.idf_.tolist(),
                 }
             elif kind == "length":
@@ -179,7 +200,15 @@ def _restore_vectorizer(kind: str, payload: dict):
         or any(not _finite_number(weight) or weight <= 0 for weight in idf)
     ):
         raise ValueError("invalid fitted TF-IDF state")
-    vectorizer = TfidfVectorizer(vocabulary=terms, **_TFIDF[kind])
+    parameters = _TFIDF[kind]
+    if "parameters" in payload:
+        parameters = tfidf_fit_parameters(kind)
+        if (
+            _json_sha256(payload["parameters"]) != _json_sha256(parameters)
+            or len(terms) > parameters["max_features"]
+        ):
+            raise ValueError("TF-IDF state differs from the fitted recipe")
+    vectorizer = TfidfVectorizer(vocabulary=terms, **parameters)
     vectorizer.idf_ = np.asarray(idf, dtype=np.float64)
     return vectorizer
 

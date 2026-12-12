@@ -1,301 +1,73 @@
-```markdown
 # AI Text Detector
 
-Dự án phân loại và phát hiện văn bản do AI tạo ra (Machine-Generated Text) so với văn bản do con người viết (Human-Written). 
-Kiến trúc cốt lõi sử dụng: **RoBERTa / DeBERTa / DistilRoBERTa + LoRA + DANN (Domain-Adversarial Neural Network)** để tối ưu hóa pipeline huấn luyện và tăng cường khả năng tổng quát hóa trên các miền dữ liệu (domains) khác nhau.
+Pipeline cục bộ nhận văn bản và trả điểm cho lớp Machine. Nhãn quy ước là Human = 0 và Machine = 1. Các bước chuẩn bị dữ liệu, chọn mô hình, chọn ngưỡng và đo trên tập cuối dùng chung hợp đồng dữ liệu và đường chấm điểm.
 
----
+## Môi trường và kiểm tra offline
 
-## Mục lục
-
-1. [Tổng quan kiến trúc](#1-tổng-quan-kiến-trúc)
-2. [Cài đặt & Chuẩn bị dữ liệu](#2-cài-đặt--chuẩn-bị-dữ-liệu)
-3. [Chạy trên Google Colab / Kaggle](#3-chạy-trên-google-colab--kaggle)
-4. [Hướng dẫn Huấn luyện (Training & Evaluation)](#4-hướng-dẫn-huấn-luyện-training--evaluation)
-5. [Điều chỉnh khi GPU yếu](#5-điều-chỉnh-khi-gpu-yếu)
-6. [Cấu trúc thư mục](#6-cấu-trúc-thư-mục)
-7. [Troubleshooting](#7-troubleshooting)
-8. [Tài liệu tham khảo](#8-tài-liệu-tham-khảo)
-
----
-
-## 1. Tổng quan kiến trúc
-
-```text
-Văn bản đầu vào
-      │
-      ▼
- Tokenizer (RoBERTa / DeBERTa / DistilRoBERTa)
-      │
-      ▼
- Transformer Encoder + LoRA
-      │
-   [CLS] embedding
-      │
-  ┌───┴───────────────────────────┐
-  ▼                               ▼
-class_head                  GRL → domain_head
-Human / AI (nhãn chính)     Source / Target domain
-
-```
-
-* **LoRA**: Chỉ fine-tune ~2M / 125M tham số → tiết kiệm VRAM, training nhanh hơn, dễ dàng xử lý các tập dữ liệu văn bản lớn.
-* **DANN + GRL**: Buộc encoder học đặc trưng không phụ thuộc domain → generalize tốt hơn trên tập test.
-* **Metric chính**: FPR @ TPR=95% ↓ — tỉ lệ nhận diện nhầm văn bản Human thành AI khi bắt đúng 95% văn bản AI.
-
----
-
-## 2. Cài đặt & Chuẩn bị dữ liệu
-
-### Clone repository
-
-```bash
-git clone [https://github.com/NguyenTran2312/AI-text-detector.git](https://github.com/NguyenTran2312/AI-text-detector.git)
-cd AI-text-detector
-
-```
-
-### Cài đặt thư viện
-
-Môi trường CPU đã kiểm chứng dùng CPython 3.14.10 trên Windows x64. Python 3.11 là mục tiêu đề xuất ban đầu. Máy triển khai có Python 3.14 và các wheel tương thích, nên môi trường `.venv` dùng bản đó.
+Suite đã được kiểm tra trên Windows x64, CPython 3.14.10 và PyTorch CPU, với các phiên bản trong [requirements-lock.txt](requirements-lock.txt). Cần có sẵn môi trường tương thích và các tệp cục bộ trước khi chạy. CUDA, replay qua phần cứng khác và render biểu đồ tùy chọn bằng Matplotlib chưa được kiểm chứng.
 
 ```powershell
-python -m venv .venv
-./.venv/Scripts/python.exe -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-lock.txt
-./.venv/Scripts/python.exe -m pip check
-./.venv/Scripts/python.exe -B -m unittest tests.test_config_artifacts -v
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_HUB_DISABLE_TELEMETRY = '1'
+& .venv/Scripts/python.exe -B -m unittest discover -s tests -v
 ```
 
-`requirements-lock.txt` chốt phiên bản cho Windows x64 và Python 3.14 với PyTorch CPU. `requirements.txt` liệt kê sáu thư viện lõi để giải phụ thuộc khi dùng môi trường khác.
+Suite dùng dữ liệu tổng hợp, tokenizer và mô hình nhỏ cục bộ. Nó kiểm tra lưu/đọc lại mô hình và checkpoint, ranh giới giữa các tập, tính nhất quán của bundle và tái tính báo cáo. Bản khóa ghi phiên bản gói đã kiểm tra. Để khôi phục môi trường offline trên máy khác, cần chuẩn bị sẵn bộ wheel tương thích.
 
-| Khi cần | Gói cài thêm |
+## Thẻ dữ liệu
+
+- Mỗi dòng JSONL dùng `id` duy nhất và `text` khác rỗng. Các tập `train`, `validation`, `calibration` và `final_test` có `label` bằng 0 hoặc 1. Dữ liệu `predict` phải bỏ nhãn hoặc đặt `label: null`. Vai trò `adaptation` có thể chứa văn bản không nhãn.
+- Giữ ID tài liệu hoặc prompt gốc qua `group_id`, `document_id` hoặc `prompt_id`. Dùng `group_namespace` để phân biệt các hệ ID. Có thể ghi `source`, `generator`, `license`, `version` để truy xuất nguồn và báo cáo theo nhóm. Bộ chấm điểm chỉ đọc văn bản.
+- `prepare` lập manifest cho nguồn, hash, số dòng mỗi tập và các dòng cách ly. Bước này gộp nhóm liên quan bằng ID và so khớp văn bản chính xác hoặc gần trùng theo heuristic. Với `final_test` cung cấp riêng, pipeline giữ thành viên và thứ tự, loại phần dữ liệu phát triển bị chồng lấn, và báo lỗi nếu có dòng final test không hợp lệ. Việc không phát hiện trùng lặp chưa đủ để xác nhận các tập độc lập.
+- Lượt chạy thực cần xác nhận quyền sử dụng, nguồn và phiên bản dữ liệu, tài liệu/nhóm gốc, số mẫu theo lớp và nhóm của từng tập, và tính độc lập của final test. Chỉ báo exploratory nếu không xác nhận được holdout độc lập. Calibration cần có cả hai lớp.
+
+## Năm lệnh
+
+Tạo file cấu hình JSON với `paths` theo vai trò hoặc với nguồn gộp `development`, kèm `split_ids` rõ ràng hoặc `development_ratios` cho ba tập phát triển. Khai báo `calibration_fpr_budget` trong khoảng `[0, 1)`. Các đường dẫn tương đối trong config tính từ thư mục của file đó. Các ví dụ dùng một config đã khai báo `output_root` là `runs` và `run_id` là `example`, đặt ở thư mục hiện tại.
+
+```powershell
+& .venv/Scripts/python.exe -B cli.py prepare --config config.json --output prepared
+& .venv/Scripts/python.exe -B cli.py train --config config.json --prepared prepared --tokenizer assets/tokenizer --backbone-config assets/config.json --initial-weights assets/encoder.pt
+& .venv/Scripts/python.exe -B cli.py calibrate --bundle runs/example/model --prepared prepared --output calibrated
+& .venv/Scripts/python.exe -B cli.py evaluate --bundle calibrated --prepared prepared --output evaluation-events
+& .venv/Scripts/python.exe -B cli.py predict --bundle calibrated --input new-input.jsonl --output predictions
+```
+
+`train` dùng tokenizer Transformers nhanh có thể lưu cục bộ, pad token và padding bên phải, kiến trúc JSON có `model_type` và raw state dict của encoder khớp kiến trúc. Dùng `--allow-random-init` thay `--initial-weights` cho thử nghiệm tổng hợp. Khi dừng ở ranh giới epoch trước lúc xuất bundle, dùng `--resume-from <run>/last.pt` thay cờ khởi tạo và giữ nguyên cấu hình, dữ liệu, tokenizer, mã và môi trường của lượt chạy đó.
+
+`calibrate` đọc tập calibration, chọn ngưỡng cho recall cao nhất trong giới hạn FPR thực nghiệm rồi đóng băng ngưỡng. Nếu không có recall dương trong ngân sách, rule `reject_all` trả Human cho mọi score. `evaluate` áp dụng rule lên final test và ghi sự kiện kiểm toán theo UUID. `predict` dùng cùng rule với `--input` hoặc một shard `predict` đã chuẩn bị qua `--prepared`. Các thư mục artifact mới báo lỗi khi trùng đích. Giữ thư mục đánh giá chung khi cần ghi lịch sử đánh giá lặp lại trên cùng split.
+
+## Kiểm chứng kết quả theo bước
+
+| Bước | Bằng chứng đã lưu và cách kiểm tra |
 | --- | --- |
-| CLI thử nghiệm cũ, ablation và biểu đồ | `polars`, `matplotlib`, `seaborn`, `wandb` |
-| Notebook EDA và baseline cũ | `nltk`, `lightgbm` |
-| Tăng cường dữ liệu qua API | `groq` |
-| Quét siêu tham số | `optuna` |
+| Train encoder | Run giữ `run_manifest.json`, checkpoint tốt nhất, `last.pt` và thư mục `model/`. `src.pipeline.verify_training_completion(run_dir)` kiểm tra chúng cùng hash của manifest và các checkpoint. Chỉ có `last.pt` thì có thể đủ điều kiện resume, chưa có bằng chứng đã xuất bundle. |
+| Calibrate | `calibrated/manifest.json` có `calibration_completion` gắn với manifest của model cha và split calibration. `src.inference.load_bundle(path)` kiểm tra thành viên và ngưỡng đã ràng buộc với model, protocol và split. Bundle cũ thiếu mục completion vẫn có thể chấm điểm nếu qua kiểm tra tương thích. |
+| Evaluate | `evaluation-events/<uuid>/evaluation.json` lưu hash của bundle đã calibration, manifest dữ liệu và split cuối cùng, rule, score, nhãn, nhóm và báo cáo T5. `src.error_analysis.verify_evaluation_completion(path)` kiểm tra bằng chứng và tái tạo `MetricReport` từ file. Để đối chiếu nguồn, so các hash cha đã ghi với artifact và manifest gốc. |
+| Predict | `predictions/predictions.json` lưu score và quyết định theo thứ tự ID, không kèm nhãn. |
 
-### Cấu hình JSON và định danh lượt chạy
+Báo cáo dùng ngưỡng đã đóng băng cho confusion matrix, macro-F1, FPR và TPR. ROC-AUC, average precision và `fpr_at_95_tpr` là các chỉ số mô tả xếp hạng. `fpr_at_95_tpr` chỉ dùng điểm ROC quan sát được có TPR ít nhất 95%. Khoảng tin cậy và chỉ số thiếu điều kiện có lý do trong `undefined_reasons`. CLI dùng mặc định thận trọng với ID nhóm suy ra và ghi lý do nếu thiếu bằng chứng để tính khoảng tin cậy. Sau khi xác minh nhóm gốc độc lập, API `evaluate_scores(..., groups_trustworthy=True)` dùng bootstrap với seed cố định khi đủ số nhóm. FPR đo được trên một tập hữu hạn không bảo đảm FPR khi triển khai.
 
-`configs.config.load_config(path, overrides)` áp dụng giá trị mặc định, sau đó đọc JSON và áp dụng override tường minh theo từng trường cấp cao nhất. Các đường dẫn khai báo trong JSON hoặc override được tính từ thư mục chứa file cấu hình. Thư mục mặc định cho lượt chạy là `outputs/runs/` trong worktree.
+## Thẻ mô hình và thực nghiệm đã đăng ký
 
-Ví dụ cú pháp cho một lượt chạy giả lập
+- Các phương pháp hiện có gồm majority và length-only để chẩn đoán, word/char TF-IDF + logistic regression, RoBERTa-base frozen CLS + logistic regression, và encoder classifier source-only với `training_mode` là `lora` hoặc `frozen`. TF-IDF học từ train, dùng tối đa 10.000 đặc trưng, word 1–2 gram và char 3–5 gram, không lọc stopword mặc định.
+- Dùng bundle và checkpoint cục bộ đáng tin cậy. Hash weights nhận diện các byte đã dùng. Nguồn gốc weights, quyền sử dụng, hiệu năng trên dữ liệu thực và khả năng tổng quát hóa sang domain/generator khác cần bằng chứng riêng.
+- `use_dann=true` bị từ chối. Có các thành phần GRL và domain head trong mô hình, còn E4 cần trainer adaptation đã kiểm chứng và pool mục tiêu độc lập.
 
-```json
-{
-  "run_id": "offline-smoke",
-  "paths": {"development": "fixtures/dev.jsonl", "final_test": "fixtures/test.jsonl"},
-  "development_ratios": {"train": 0.6, "validation": 0.2, "calibration": 0.2},
-  "calibration_fpr_budget": 0.05
-}
+```powershell
+& .venv/Scripts/python.exe -B ablation.py --prepared prepared word-seed42.json frozen-seed42.json lora-seed42.json
 ```
 
-Khai báo `development_ratios` hoặc `split_ids` theo vai trò, cùng `calibration_fpr_budget` trong khoảng `[0, 1)`. Các vai trò split là `train`, `validation`, `calibration`, `final_test` và `adaptation`. Mục `paths` cũng chấp nhận `development` cho dữ liệu nguồn cần chia và `predict` cho đầu vào dự đoán.
+Ví dụ runner giả định ba config thật có cùng split plan đã chuẩn bị, `output_root`, FPR budget và seed 42. Mỗi phương pháp, biến thể và seed có `run_id` riêng. `baseline_kind` nhận `majority`, `length`, `tfidf_word`, `tfidf_char` hoặc `frozen_features_lr`. Bỏ trường này cho classifier encoder. Dùng `baseline_c` cho logistic regression. Các ứng viên encoder đăng ký cùng RoBERTa-base, revision, `max_len`, tokenizer, JSON kiến trúc và weights cục bộ qua `tokenizer_path`, `backbone_config_path`, `initial_weights_path`.
 
-`src.artifacts.create_run` ghi `run_manifest.json` với cấu hình đã giải quyết, commit Git, hash thay đổi mã nguồn, phiên bản môi trường và hash manifest dữ liệu. Có thể bỏ `run_id` để hệ thống tạo tên từ hash định danh. Thư mục trùng tên sẽ báo lỗi. Các lệnh CLI cũ ở phần sau vẫn dùng `CFG` trong giai đoạn chuyển đổi.
+Runner ghi `registration.json` trước khi fit. Các kết quả validation dùng macro-F1 tại cutoff 0.5. Mỗi biến thể phải có cùng bộ seed. Trong từng phương pháp, biến thể thắng theo trung bình các seed, hòa chọn hash biến thể nhỏ nhất, giữ lại mọi seed của biến thể thắng. Runner xuất bundle độc lập trong `shortlist/`. Chạy riêng `calibrate` và `evaluate` cho từng bundle cần đo.
 
-### Tải Dataset (Download Links)
-Vui lòng tải các file dữ liệu dưới đây và đặt vào thư mục lưu trữ của bạn (ví dụ: trên Google Drive hoặc thư mục local) trước khi tiến hành huấn luyện:
+| Thực nghiệm | Điều kiện và giao thức |
+| --- | --- |
+| E0 và E1 | Chạy majority/length diagnostics và word/char TF-IDF + LR sau khi chốt dữ liệu. Sàng lọc `C ∈ {0.1, 1, 10}` chỉ trên validation. |
+| E2 | So sánh frozen CLS + LR và LoRA classifier với cùng encoder. Frozen CLS dùng grid C của E1. LoRA dùng rank 8, alpha 16, dropout 0.1, head dropout 0.3, `max_len=256`, learning rate 1e-5 hoặc 2e-5, tối đa 3 epoch và patience 1. Chốt batch và ngân sách phần cứng trước khi chạy. |
+| E3 | Sàng lọc seed 42 rồi đăng ký các biến thể đã chọn với seed 42, 43 và 44 ghép cặp. Báo cáo đủ seed, cùng split và công bố ngân sách tuning từng phương pháp. |
+| E5 | Đóng băng shortlist và protocol, calibration từng checkpoint, rồi đo final test độc lập. Lưu score, metrics, khoảng tin cậy và số lượng theo nhóm. Đánh giá held-out generator/domain khi metadata và số mẫu đủ. |
 
-* Tải File train gốc:
-
-```json
-!gdown 1HeCgnLuDoUHhP-2OsTSSC3FXRLVoI6OG
-```
-  
-
-* Tải File cleaned_text_data.jsonl: 
-
-* Tải File subtaskA_dev_monolingual.jsonl (Dev Set): 
-
-* Tải File subtaskA_monolingual_labeled.jsonl (Test Labeled): 
-
-* Tải File subtaskA_monolingual_unlabeled.jsonl (Test Unlabeled): 
-
-* Dùng gdown để tải các file 
-
-```json
-!gdown --folder \
-https://drive.google.com/drive/folders/1YfEU9vZMsQMaWBCNnTwXwfAZVgonBN8C \
--O <thư_mục_của_bạn>
-
-```
-
-
-### Cấu trúc file JSONL dữ liệu
-
-Mỗi dòng trong tập dữ liệu là một JSON object:
-
-```json
-{"id": "abc123", "text": "Nội dung văn bản...", "label": 0, "source": "wikipedia", "model": "human"}
-{"id": "def456", "text": "Nội dung văn bản...", "label": 1, "source": "reddit",    "model": "gpt-4"}
-
-```
-
-Nếu chưa có file `cleaned_text_data.jsonl`, bạn có thể chạy pipeline chuẩn bị dữ liệu:
-
-```bash
-# EDA + làm sạch dữ liệu gốc
-python notebooks/eda.py
-
-# Tăng cường thêm từ PeerRead + Groq (cần cấu hình GROQ_API_KEY)
-python notebooks/data_augmentation.py
-
-```
-
----
-
-## 3. Chạy trên Google Colab / Kaggle
-
-### Trên Google Colab (T4 / A100)
-
-1. Mount Google Drive và tạo thư mục lưu trữ: `checkpoints/`, `plots/`, `submissions/`.
-2. Cập nhật các biến đường dẫn trong `configs/config.py` trỏ về Google Drive của bạn (VD: `CFG.TRAIN_PATH = '/content/drive/MyDrive/data/cleaned_text_data.jsonl'`).
-3. Tham khảo mục [Điều chỉnh GPU](https://www.google.com/search?q=%235-%C4%91i%E1%BB%81u-ch%E1%BB%89nh-khi-gpu-y%E1%BA%BFu) nếu dùng bản T4 miễn phí.
-
-### Trên Kaggle (P100 / T4x2)
-
-1. Upload dataset định dạng `.jsonl` vào Kaggle Datasets và chọn **Add Data**.
-2. Patch lại `CFG` trong notebook để trỏ đường dẫn đọc dữ liệu về `/kaggle/input/{tên-dataset}/...` và đường dẫn lưu output về `/kaggle/working/`.
-3. Bật Internet trong Kaggle Notebook để cài các package thiếu và dùng `WandB`.
-
----
-
-## 4. Hướng dẫn Huấn luyện (Training & Evaluation)
-
-Dự án cung cấp 2 phương thức chính để huấn luyện mô hình:
-
-1. **Dùng `cli.py**`: Giao diện dòng lệnh linh hoạt để chạy thử nghiệm nhanh một cấu hình.
-2. **Dùng `ablation.py**`: Chạy tự động toàn bộ 12 phiên bản thực nghiệm (Ablation Study) để so sánh chi tiết.
-
-⚠️ **LƯU Ý QUAN TRỌNG KHI DÙNG DEBERTA:**
-
-> Kiến trúc DeBERTa sử dụng một loại Tokenizer đặc biệt. Nếu bạn chạy các cấu hình sử dụng backbone `microsoft/deberta-v3-base`, bạn **bắt buộc phải cài đặt thêm thư viện `sentencepiece**`.
-> Lệnh cài đặt: `pip install sentencepiece transformers`
-
-### Cách 1: Chạy thực nghiệm đơn lẻ qua Terminal (`cli.py`)
-
-Đây là cách tốt nhất khi bạn muốn debug, thử nghiệm nhanh một ý tưởng, hoặc khi tài nguyên GPU có hạn.
-
-**Xem tất cả các tham số hỗ trợ:**
-
-```bash
-python cli.py --help
-
-```
-
-**Các lệnh phổ biến:**
-
-* **Chạy Baseline thuần (Không DANN) với RoBERTa:**
-```bash
-python cli.py --model_name roberta-base --run_id run_roberta_baseline
-
-```
-
-
-* **Chạy cấu hình DANN đầy đủ với DeBERTa:**
-```bash
-python cli.py \
-  --model_name microsoft/deberta-v3-base \
-  --use_dann \
-  --use_dev_x15 \
-  --run_id run_deberta_dann_full \
-  --description "DeBERTa với DANN và Devx15"
-
-```
-
-
-* **Chế độ Debug nhanh (Giảm Epoch & Batch Size tránh OOM):**
-```bash
-python cli.py --model_name distilroberta-base --epochs 1 --batch_size 16 --run_id test_run
-
-```
-
-
-* **Chế độ chỉ tính lại Threshold (Không train lại):**
-Nếu đã có file checkpoint trong `outputs/checkpoints/`, bạn có thể chạy lại để xuất file submission và tính metrics:
-```bash
-python cli.py --run_id ten_run_da_train --is_threshold_only
-
-```
-
-
-
-### Cách 2: Chạy toàn bộ Ablation Study (`ablation.py`)
-
-File này sẽ tự động chạy tuần tự 12 cấu hình thực nghiệm khác nhau (kết hợp giữa 3 backbone: RoBERTa, DeBERTa, DistilRoBERTa và 4 setting DANN/Baseline). Phù hợp khi bạn treo máy chạy pipeline qua đêm trên Kaggle.
-
-```bash
-python ablation.py
-
-```
-
-**Kết quả đầu ra của `ablation.py`:**
-
-1. In bảng tổng sắp so sánh F1, AUC, và FPR@95% ra console. Đánh dấu model tốt nhất (`◀ BEST`).
-2. Lưu file tổng hợp kết quả tại `outputs/plots/ablation_results.json`.
-3. Vẽ và lưu biểu đồ Bar Chart so sánh và đường cong ROC Curve (ROC overlays) vào thư mục `outputs/plots/`.
-
----
-
-## 5. Điều chỉnh khi GPU yếu
-
-Bảng cấu hình tham khảo để tinh chỉnh trong `configs/config.py` hoặc qua tham số CLI `--batch_size`, `--accum_steps`:
-
-| GPU | VRAM | BATCH_SIZE | ACCUM_STEPS | Ghi chú |
-| --- | --- | --- | --- | --- |
-| RTX 5090 | 40 GB | 128 | 2 | Mặc định trong config |
-| V100 / A10 | 16–24 GB | 64 | 4 | Colab Pro / Kaggle P100 |
-| T4 | 15 GB | 32 | 8 | Colab free |
-| RTX 3070 / 4060 | 8 GB | 16 | 16 | Local consumer GPU |
-
-*Lưu ý: Giữ nguyên Effective Batch Size (`BATCH_SIZE` × `ACCUM_STEPS` = 256) để bảo đảm hiệu quả huấn luyện.*
-
----
-
-## 6. Cấu trúc thư mục
-
-```text
-AI-text-detector/
-│
-├── ablation.py              # Entry point: 12 ablation runs
-├── cli.py                   # Giao diện terminal cho 1 run đơn lẻ
-├── requirements.txt
-│
-├── configs/
-│   └── config.py            # Chứa các hyperparameter và đường dẫn
-│
-├── src/
-│   ├── model.py             # DANN_TextDetector + GRL + LoRA
-│   ├── dataset.py           # Dataset, DataLoader, Collator
-│   ├── train.py             # Training loop, evaluate, submission generator
-│   ├── plots.py             # Script vẽ biểu đồ (Learning curve, ROC,...)
-│   └── error_analysis.py    # Phân tích lỗi chi tiết
-│
-├── notebooks/
-│   ├── eda.py               # Exploratory Data Analysis & baseline models
-│   └── data_augmentation.py # Sinh thêm dữ liệu qua API Groq
-│
-└── outputs/                 # Thư mục sinh ra tự động
-    ├── checkpoints/         # Model weights (.pt)
-    ├── plots/               # Biểu đồ và file JSON kết quả
-    └── submissions/         # File CSV dùng để nộp bài
-
-```
-
----
-
-## 7. Troubleshooting
-
-* **`CUDA Out of Memory`**: Giảm `CFG.BATCH_SIZE` và tăng `CFG.ACCUM_STEPS` tương ứng. Nếu vẫn lỗi, thử dùng `distilroberta-base`.
-* **`ModuleNotFoundError: No module named 'peft'`**: Chạy `pip install peft`.
-* **W&B báo lỗi authentication**: Chạy lại `wandb.login()` hoặc tắt wandb bằng lệnh `os.environ["WANDB_MODE"] = "disabled"`.
-* **Colab / Kaggle bị ngắt kết nối giữa chừng**: Quá trình train sẽ tự lưu checkpoint sau mỗi epoch. Khi kết nối lại và chạy tiếp, các lượt chạy đã hoàn thành (có file `final`) sẽ tự động được bỏ qua.
-* **Không thấy file submission trên Kaggle**: Nhớ nhấn nút **Save & Run All (Commit)**. Khi notebook chạy xong 100%, file CSV sẽ xuất hiện trong thẻ **Output** của version đó.
-
----
-
-
-```
-
-```
+E0–E3 và E5 chưa chạy trên dữ liệu thực. Tạo `configs/experiments/*.json` sau khi xác nhận dữ liệu, quyền sử dụng, split/count, FPR budget, weights, giới hạn compute/thời gian và quyền thực hiện. Các kết quả cũ trong `outputs/` là hồ sơ lịch sử. Pipeline không dùng chúng làm tiêu chí nghiệm thu. [Kế hoạch và nhật ký triển khai](docs/review/AI_TEXT_DETECTOR_REMEDIATION_PLAN.md)

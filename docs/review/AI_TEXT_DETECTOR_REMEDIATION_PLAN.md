@@ -1,13 +1,13 @@
 # AI Text Detector — Implementation Plan
 
-> **For agentic workers:** Khi được cấp quyền implementation, dùng superpowers:subagent-driven-development hoặc superpowers:executing-plans để thực hiện từng task. Chưa chọn execution method. Các checkbox task dưới đây chưa thực hiện.
+> Các mục T1–T8 ghi yêu cầu kỹ thuật và các bước đã thực hiện. Phần nhật ký cuối tài liệu ghi bằng chứng và trạng thái review.
 
 **Goal:** Hoàn thiện correctness, reproducibility và experiment protocol trong phạm vi bài toán/use case đã chốt.
 **Architecture:** Một data/split contract và một scoring path dùng chung. Training chỉ chọn model bằng validation; calibration chọn threshold; final evaluation/inference áp dụng artifacts đã đóng băng. DANN là optional sau core pipeline.
 **Tech Stack:** Python, PyTorch, Transformers/PEFT, scikit-learn; JSON configs/manifests; unittest. Không thêm orchestration framework; W&B optional.
 **Spec:** Yêu cầu người dùng trong chat và [audit](AI_TEXT_DETECTOR_TECHNICAL_RESEARCH_AUDIT.md), Findings F01–F12. Không coi mọi hướng nghiên cứu trong audit là implementation scope.
 
-Ngày cập nhật: 2026-12-12. Source đối chiếu: main / 9cb19f6fd217e7be6329cdb5278c93d088b6ef6b. Skill: Superpowers 7.0.2, writing-plans bản local. **Chỉ sửa plan; code/tests/experiments chưa triển khai.** Giữ đường dẫn plan hiện có.
+Ngày cập nhật: 2026-12-12. Source đối chiếu: main / 9cb19f6fd217e7be6329cdb5278c93d088b6ef6b. Kế hoạch gốc được lập với Superpowers 7.0.2. Phần triển khai kỹ thuật đã chạy offline với dữ liệu tổng hợp. Thực nghiệm dữ liệu thực đang chờ đầu vào và phê duyệt.
 
 ## Bạn hiểu tôi muốn gì
 
@@ -15,8 +15,8 @@ Pipeline data → training → evaluation → inference đúng, dễ bảo trì,
 
 ## Global Constraints
 
-- Lượt này chỉ sửa file kế hoạch; không sửa source, cài dependencies, tải data/model, training, commit/push.
-- Commands/tests/commits trong tasks là đề xuất cho implementation sau này, không phải execution evidence.
+- Triển khai nguồn, test tổng hợp và commit cục bộ trên worktree riêng đã được phép. Tải dữ liệu/model, huấn luyện dữ liệu thực, API trả phí và push/merge cần quyền riêng.
+- Các lệnh trong từng task là tiêu chí kiểm tra. Kết quả thực tế nằm trong nhật ký triển khai.
 - Human=0, Machine=1; metadata nguồn/generator không trở thành model text input.
 - Không chọn model/hyperparameters/seed/threshold từ final test. Test cũ đã ảnh hưởng lựa chọn là exploratory.
 - Imports không ghi files/download/install; optional dependencies không chặn CLI help/core imports.
@@ -65,87 +65,87 @@ T1 định nghĩa và tasks sau dùng đúng các types sau:
 
 **Files:** Create src/contracts.py, src/artifacts.py, tests/__init__.py, tests/test_config_artifacts.py; modify configs/config.py, requirements.txt, README.md; create requirements-lock.txt sau compatibility smoke.
 **Interfaces:** load_config(path: Path, overrides: dict) -> PipelineConfig; create_run(cfg: PipelineConfig, data_manifest: dict) -> Path; write_json_atomic(path: Path, payload: dict) -> None. Config/contracts/artifact identity dùng standard library.
-- [ ] Prepare environment khi implementation được phép: Python 3.11 là target đề xuất, kiểm interpreter sẵn có rồi tạo .venv, không thay system Python. Minimal core: torch, transformers, peft, numpy, pandas, scikit-learn; optional Groq/NLTK/LightGBM/Optuna/W&B tách riêng. Import smoke rồi freeze versions tương thích; không bịa pins. Hoàn thành trước T3.
-- [ ] RED: test_invalid_config_fails_before_model_load và test_run_collision_and_provenance. Assert batch/accum<=0, invalid roles/ratios/budget fail; overrides được lưu; collision không overwrite; không gọi model/network.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_config_artifacts -v → FAIL vì thiếu API/behavior, không coi missing dependency là feature RED.
-- [ ] Implement interfaces; precedence defaults→JSON→explicit CLI overrides. Ghi commit, dirty/diff identity gồm implementation files untracked, resolved config/environment và data identity; không secrets/raw text trong logs.
-- [ ] Run GREEN: cùng command → PASS; strict JSON đọc lại được, output đúng root.
-- [ ] Commit dự kiến: chore: establish validated config and run identity. Chỉ stage task files; không commit trong lượt sửa plan.
+- [x] Prepare environment khi implementation được phép: Python 3.11 là target đề xuất, kiểm interpreter sẵn có rồi tạo .venv, không thay system Python. Minimal core: torch, transformers, peft, numpy, pandas, scikit-learn; optional Groq/NLTK/LightGBM/Optuna/W&B tách riêng. Import smoke rồi freeze versions tương thích; không bịa pins. Hoàn thành trước T3.
+- [x] RED: test_invalid_config_fails_before_model_load và test_run_collision_and_provenance. Assert batch/accum<=0, invalid roles/ratios/budget fail; overrides được lưu; collision không overwrite; không gọi model/network.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_config_artifacts -v → FAIL vì thiếu API/behavior, không coi missing dependency là feature RED.
+- [x] Implement interfaces; precedence defaults→JSON→explicit CLI overrides. Ghi commit, dirty/diff identity gồm implementation files untracked, resolved config/environment và data identity; không secrets/raw text trong logs.
+- [x] Run GREEN: cùng command → PASS; strict JSON đọc lại được, output đúng root.
+- [x] Commit dự kiến: chore: establish validated config and run identity.
 
 ### Task 2 — T2 — Data và split isolation (depends T1)
 
 **Files:** Create src/data.py, tests/test_data.py; modify src/dataset.py, notebooks/eda.py, notebooks/data_augmentation.py.
 **Interfaces:** prepare_data(inputs: dict[str, Path], cfg: PipelineConfig) -> PreparedData; get_split(data: PreparedData, role: str) -> tuple[Record, ...]. Datasets nhận records/tokenizer, không đọc CFG hoặc tự split.
-- [ ] RED: test_duplicate_conflict_and_role_overlap; test_unlabeled_predict_and_adaptation; test_prepare_is_deterministic. Assert duplicate ID/conflicting labels fail hoặc quarantine có reason; same group không vượt roles; label=None chỉ hợp lệ predict/adaptation; cùng inputs/config cho cùng hashes và raw files không đổi.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_data -v → feature FAIL.
-- [ ] Implement recipe label-independent, giữ original IDs/raw hashes, rejection counts. Union original document/prompt groups và normalized exact duplicates; near-duplicate candidates có quyết định/manifest, không giả định exact hashing chứng minh semantic independence. Official test giữ nguyên, overlap development loại/quarantine có audit trail. Development ratios explicit; không undersample calibration/final để balance.
-- [ ] Run GREEN: cùng command → PASS; manifest có raw/processed/recipe/split hashes, counts/source/license/version nếu biết; thiếu provenance phải ghi exploratory, không bịa group IDs gốc.
-- [ ] Commit dự kiến: fix: preserve data lineage and isolate split roles.
+- [x] RED: test_duplicate_conflict_and_role_overlap; test_unlabeled_predict_and_adaptation; test_prepare_is_deterministic. Assert duplicate ID/conflicting labels fail hoặc quarantine có reason; same group không vượt roles; label=None chỉ hợp lệ predict/adaptation; cùng inputs/config cho cùng hashes và raw files không đổi.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_data -v → feature FAIL.
+- [x] Implement recipe label-independent, giữ original IDs/raw hashes, rejection counts. Union original document/prompt groups và normalized exact duplicates; near-duplicate candidates có quyết định/manifest, không giả định exact hashing chứng minh semantic independence. Official test giữ nguyên, overlap development loại/quarantine có audit trail. Development ratios explicit; không undersample calibration/final để balance.
+- [x] Run GREEN: cùng command → PASS; manifest có raw/processed/recipe/split hashes, counts/source/license/version nếu biết; thiếu provenance phải ghi exploratory, không bịa group IDs gốc.
+- [x] Commit dự kiến: fix: preserve data lineage and isolate split roles.
 
 ### Task 3 — T3 — Model factory và full-state restore (depends T1–T2)
 
 **Files:** Modify src/model.py; extend src/artifacts.py; create tests/fixtures.py, tests/test_model.py.
 **Interfaces:** build_detector(cfg: PipelineConfig, backbone_config: dict, initial_weights: Path | None) -> torch.nn.Module; describe_model(model: torch.nn.Module) -> dict. Không from_pretrained trong constructor; pretrained acquisition là bước explicit ngoài offline tests.
-- [ ] RED: test_lora_freezing_and_head_gradients, test_full_state_round_trip, test_disabled_dann_has_no_domain_head. Tiny RoBERTaConfig với actual Transformers/PEFT và random local weights: base frozen đúng mode, adapters/outer head nhận gradient; eval logits sau restore khớp CPU FP32 atol=1e-6, rtol=1e-5; disabled DANN không tạo nhánh thừa.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_model -v → feature FAIL; fixtures chặn network/download.
-- [ ] Implement giữ CLS/head/masks/truncation/dynamic padding; LoRA modules/rank/alpha/dropout configurable. Save architecture config + outer head/LoRA config + full outer state; strict load expected names/shapes. modules_to_save của encoder không thay cho lưu outer heads.
-- [ ] Run GREEN: cùng command → PASS; count total/trainable/optimizer parameters được log, không claim hiệu quả LoRA so full fine-tuning.
-- [ ] Commit dự kiến: fix: make detector construction and restore explicit.
+- [x] RED: test_lora_freezing_and_head_gradients, test_full_state_round_trip, test_disabled_dann_has_no_domain_head. Tiny RoBERTaConfig với actual Transformers/PEFT và random local weights: base frozen đúng mode, adapters/outer head nhận gradient; eval logits sau restore khớp CPU FP32 atol=1e-6, rtol=1e-5; disabled DANN không tạo nhánh thừa.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_model -v → feature FAIL; fixtures chặn network/download.
+- [x] Implement giữ CLS/head/masks/truncation/dynamic padding; LoRA modules/rank/alpha/dropout configurable. Save architecture config + outer head/LoRA config + full outer state; strict load expected names/shapes. modules_to_save của encoder không thay cho lưu outer heads.
+- [x] Run GREEN: cùng command → PASS; count total/trainable/optimizer parameters được log, không claim hiệu quả LoRA so full fine-tuning.
+- [x] Commit dự kiến: fix: make detector construction and restore explicit.
 
 ### Task 4 — T4 — Updates, checkpoint và epoch resume (depends T1–T3)
 
 **Files:** Modify src/train.py; extend src/artifacts.py; create tests/test_training.py.
 **Interfaces:** fit(model: torch.nn.Module, data: PreparedData, cfg: PipelineConfig, run_dir: Path, resume_from: Path | None = None) -> TrainingResult; restore_training(path: Path, model: torch.nn.Module, expected_identity: dict) -> dict.
-- [ ] RED: test_remainder_matches_reference dùng 5 microbatches/accum=2 → 3 updates, batch cuối nhỏ, gradients khớp sample-mean reference không dropout; test_scheduler_skips_failed_update mô phỏng scaler skip. test_epoch_resume_matches_uninterrupted có dropout/shuffle/early stopping, CPU num_workers=0, tolerance T3; test_first_valid_epoch_saved_and_invalid_loss_rejected.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_training -v → feature FAIL.
-- [ ] Implement accumulation theo actual source sample count/window; flush remainder, ceil planned updates, scheduler theo successful optimizer updates. Sample-weighted losses; NaN/empty loader fail. Best theo validation macro-F1 tại .5, tie giữ epoch sớm hơn; first valid epoch luôn lưu. CPU FP32; CUDA precision explicit/auto-resolved và ghi lựa chọn, scaler chỉ khi cần.
-- [ ] Implement resume: last đồng bộ model/optimizer/scheduler/scaler, epoch/global_step, Python/NumPy/Torch CPU/CUDA RNG, sampler generators, best metric/epoch/patience counter và best-checkpoint identity. Atomic last save trước restore best; không ghép best weights với last optimizer. Chỉ resume epoch boundary cùng config/data/environment, mismatch phải fail.
-- [ ] Run GREEN: cùng command → PASS; fit không mở calibration/final test để scoring; không cam kết exact replay với random worker transforms không kiểm soát.
-- [ ] Commit dự kiến: fix: align optimizer scheduling and resumable checkpoints.
+- [x] RED: test_remainder_matches_reference dùng 5 microbatches/accum=2 → 3 updates, batch cuối nhỏ, gradients khớp sample-mean reference không dropout; test_scheduler_skips_failed_update mô phỏng scaler skip. test_epoch_resume_matches_uninterrupted có dropout/shuffle/early stopping, CPU num_workers=0, tolerance T3; test_first_valid_epoch_saved_and_invalid_loss_rejected.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_training -v → feature FAIL.
+- [x] Implement accumulation theo actual source sample count/window; flush remainder, ceil planned updates, scheduler theo successful optimizer updates. Sample-weighted losses; NaN/empty loader fail. Best theo validation macro-F1 tại .5, tie giữ epoch sớm hơn; first valid epoch luôn lưu. CPU FP32; CUDA precision explicit/auto-resolved và ghi lựa chọn, scaler chỉ khi cần.
+- [x] Implement resume: last đồng bộ model/optimizer/scheduler/scaler, epoch/global_step, Python/NumPy/Torch CPU/CUDA RNG, sampler generators, best metric/epoch/patience counter và best-checkpoint identity. Atomic last save trước restore best; không ghép best weights với last optimizer. Chỉ resume epoch boundary cùng config/data/environment, mismatch phải fail.
+- [x] Run GREEN: cùng command → PASS; fit không mở calibration/final test để scoring; không cam kết exact replay với random worker transforms không kiểm soát.
+- [x] Commit dự kiến: fix: align optimizer scheduling and resumable checkpoints.
 
 ### Task 5 — T5 — Calibration rule và evaluation (depends T1–T2)
 
 **Files:** Create src/evaluate.py, tests/test_evaluation.py.
 **Interfaces:** choose_threshold(scores: tuple[ScoredRecord, ...], labels: dict[str, int], budget: float, model_hash: str, calibration_hash: str) -> ThresholdArtifact; apply_threshold(scores: tuple[ScoredRecord, ...], artifact: ThresholdArtifact) -> dict[str, int]; evaluate_scores(scores: tuple[ScoredRecord, ...], records: tuple[Record, ...], artifact: ThresholdArtifact) -> MetricReport.
-- [ ] RED: test_threshold_ties_and_degenerate_inputs: scores=[.9,.8,.7,.2], labels=[1,0,1,0], budget=0 → threshold=.9, recall=.5, FPR=0; all scores equal/budget<1 → reject_all. Empty/nonfinite/out-of-range scores, missing/duplicate IDs, one-class calibration hoặc budget ngoài [0,1) → ValueError. test_evaluation_never_refits_threshold; one-class evaluation có AUC/AP=null+reason.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_evaluation -v → feature FAIL.
-- [ ] Implement threshold: candidates là distinct scores + reject_all; lọc empirical calibration FPR<=budget, chọn recall cao nhất→FPR thấp nhất→threshold lớn nhất. Nếu best recall=0: reject_all/value=null, ghi không có positive recall. Lưu achieved rates/counts, model/calibration hashes và algorithm version. Không coi calibration FPR là guarantee ngoài mẫu; không chọn model bằng calibration.
-- [ ] Implement report: same >= rule; macro/per-class F1, CM, accuracy, score-based ROC-AUC, AP=average_precision_score. Final FPR dùng Wilson95 khi human records là independent units; nếu nhiều records cùng document/group, dùng group-bootstrap làm interval chính và report số records lẫn groups. Bootstrap 1,000 replicates/fixed seed cho subgroup/paired comparisons, đếm undefined replicates; thiếu trustworthy groups ghi hạn chế. Descriptive FPR@95TPR chọn ROC point TPR>=.95 có FPR thấp nhất, report actual TPR; threshold này không trở thành inference artifact.
-- [ ] Run GREEN: cùng command → PASS; metrics tái tính từ records, strict JSON null/reasons nhất quán.
-- [ ] Commit dự kiến: fix: separate calibration decisions from final metrics.
+- [x] RED: test_threshold_ties_and_degenerate_inputs: scores=[.9,.8,.7,.2], labels=[1,0,1,0], budget=0 → threshold=.9, recall=.5, FPR=0; all scores equal/budget<1 → reject_all. Empty/nonfinite/out-of-range scores, missing/duplicate IDs, one-class calibration hoặc budget ngoài [0,1) → ValueError. test_evaluation_never_refits_threshold; one-class evaluation có AUC/AP=null+reason.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_evaluation -v → feature FAIL.
+- [x] Implement threshold: candidates là distinct scores + reject_all; lọc empirical calibration FPR<=budget, chọn recall cao nhất→FPR thấp nhất→threshold lớn nhất. Nếu best recall=0: reject_all/value=null, ghi không có positive recall. Lưu achieved rates/counts, model/calibration hashes và algorithm version. Không coi calibration FPR là guarantee ngoài mẫu; không chọn model bằng calibration.
+- [x] Implement report: same >= rule; macro/per-class F1, CM, accuracy, score-based ROC-AUC, AP=average_precision_score. Final FPR dùng Wilson95 khi human records là independent units; nếu nhiều records cùng document/group, dùng group-bootstrap làm interval chính và report số records lẫn groups. Bootstrap 1,000 replicates/fixed seed cho subgroup/paired comparisons, đếm undefined replicates; thiếu trustworthy groups ghi hạn chế. Descriptive FPR@95TPR chọn ROC point TPR>=.95 có FPR thấp nhất, report actual TPR; threshold này không trở thành inference artifact.
+- [x] Run GREEN: cùng command → PASS; metrics tái tính từ records, strict JSON null/reasons nhất quán.
+- [x] Commit dự kiến: fix: separate calibration decisions from final metrics.
 
 ### Task 6 — T6 — CLI, offline bundle và end-to-end (depends T1–T5)
 
 **Files:** Create src/inference.py, src/pipeline.py, tests/test_pipeline.py; modify cli.py, src/error_analysis.py, src/plots.py, notebooks/*.py.
 **Interfaces:** load_bundle(root: Path) -> ModelBundle; score_records(bundle: ModelBundle, records: tuple[Record, ...]) -> tuple[ScoredRecord, ...]; run_train(cfg: PipelineConfig, data: PreparedData, run_dir: Path, resume_from: Path | None = None) -> TrainingResult; main(argv: list[str] | None = None) -> int.
-- [ ] RED: test_bundle_loads_offline dùng actual tiny local model/tokenizer: export, bỏ original cache/path, chặn network, reload process mới → scores/predictions khớp tolerance T3. test_bundle_hash_mismatch; test_nontraining_commands_cannot_train; test_imports_and_help_have_no_side_effects; test_pipeline_smoke synthetic prepare→train→calibrate→evaluate→predict, labels bỏ ở predict, IDs đầy đủ/đúng thứ tự.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_pipeline -v → feature FAIL, không real training/download.
-- [ ] Implement commands prepare/train/calibrate/evaluate/predict; deprecated threshold-only báo chuyển command, không fallback train. Train chỉ mở train/validation/adaptation; calibrate chỉ calibration+selected checkpoint; evaluate chỉ frozen assets, không fit. CLI không import ablation; reports dùng scored records/T5, bỏ dummy labels/hardcoded conclusions và dataset names.
-- [ ] Implement bundle self-contained: architecture/head/LoRA config + full weights + tokenizer files (encoder backend), preprocessing/max_len + label map + checksums/dependency versions. Model-stage dùng cho scoring/calibration chưa cần threshold; calibrate tạo calibrated-stage mới gắn threshold, không mutate parent model identity. Predict/evaluate yêu cầu calibrated-stage, thiếu hoặc hash lệch phải fail. load_bundle không gọi remote acquisition. protocol.json freeze shortlist/seeds/config/split hashes/algorithm trước final evaluation; reruns ghi event identity, không gọi đó fresh holdout hoặc overwrite kết quả trước.
-- [ ] Run GREEN: cùng command, rồi .venv/Scripts/python.exe -B -m unittest discover -s tests -v → PASS. Synthetic pass chưa chứng minh pretrained-backbone performance.
-- [ ] Commit dự kiến: refactor: unify offline pipeline commands and inference.
+- [x] RED: test_bundle_loads_offline dùng actual tiny local model/tokenizer: export, bỏ original cache/path, chặn network, reload process mới → scores/predictions khớp tolerance T3. test_bundle_hash_mismatch; test_nontraining_commands_cannot_train; test_imports_and_help_have_no_side_effects; test_pipeline_smoke synthetic prepare→train→calibrate→evaluate→predict, labels bỏ ở predict, IDs đầy đủ/đúng thứ tự.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_pipeline -v → feature FAIL, không real training/download.
+- [x] Implement commands prepare/train/calibrate/evaluate/predict; deprecated threshold-only báo chuyển command, không fallback train. Train chỉ mở train/validation/adaptation; calibrate chỉ calibration+selected checkpoint; evaluate chỉ frozen assets, không fit. CLI không import ablation; reports dùng scored records/T5, bỏ dummy labels/hardcoded conclusions và dataset names.
+- [x] Implement bundle self-contained: architecture/head/LoRA config + full weights + tokenizer files (encoder backend), preprocessing/max_len + label map + checksums/dependency versions. Model-stage dùng cho scoring/calibration chưa cần threshold; calibrate tạo calibrated-stage mới gắn threshold, không mutate parent model identity. Predict/evaluate yêu cầu calibrated-stage, thiếu hoặc hash lệch phải fail. load_bundle không gọi remote acquisition. protocol.json freeze shortlist/seeds/config/split hashes/algorithm trước final evaluation; reruns ghi event identity, không gọi đó fresh holdout hoặc overwrite kết quả trước.
+- [x] Run GREEN: cùng command, rồi .venv/Scripts/python.exe -B -m unittest discover -s tests -v → PASS. Synthetic pass chưa chứng minh pretrained-backbone performance.
+- [x] Commit dự kiến: refactor: unify offline pipeline commands and inference.
 
 ### Task 7 — T7 — Fair baselines và optional DANN (depends T1–T6)
 
 **Files:** Create src/baselines.py, tests/test_experiments.py; modify ablation.py, src/model.py, src/train.py; extend backend branches src/inference.py.
 **Interfaces:** fit_baseline(kind: str, records: tuple[Record, ...], cfg: PipelineConfig, run_dir: Path) -> ModelBundle; run_experiments(config_paths: tuple[Path, ...], data: PreparedData) -> tuple[Path, ...]. Dùng shared types T1, scoring T6, metrics T5.
-- [ ] RED: test_vectorizer_fits_train_only (holdout-only sentinel không trong vocabulary), test_matched_splits_and_registered_seeds, test_baseline_bundle_round_trip, test_runner_never_selects_on_final_test. Nếu implement DANN: test_grl_gradient_single_lambda và test_equal_source_exposure_with_target_cycle, target label=None/loader ngắn hơn source.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_experiments -v → feature FAIL.
-- [ ] Implement word/char TF-IDF+LR, majority/length diagnostics, frozen-feature control một backbone; same splits/preprocessing/evaluator và registered tuning/seed budget. Sparse bundle có fitted vectorizer/classifier; chỉ load trusted local artifacts. Historical 12-run matrix chỉ tham khảo.
-- [ ] DANN conditional: mặc định off; bật thiếu independent adaptation pool phải fail. Source loader quyết định epoch, cycle target độc lập, bỏ dev×15/min-length. Lclass+Ldomain với GRL coefficient λ(t) → encoder domain gradient −λ∇Ld; Ldomain là mean của source-domain CE mean và target-domain CE mean. Ghi exposures/actual updates/extra target cost. Chưa implement thì từ chối enable, không silently dùng nhánh cũ. λ² hiện tại không tự chứng minh objective vô hiệu.
-- [ ] Run GREEN: cùng command → PASS; real experiments chưa nằm trong correctness gate.
-- [ ] Commit dự kiến: test: establish comparable baseline and adaptation protocols.
+- [x] RED: test_vectorizer_fits_train_only (holdout-only sentinel không trong vocabulary), test_matched_splits_and_registered_seeds, test_baseline_bundle_round_trip, test_runner_never_selects_on_final_test. Nếu implement DANN: test_grl_gradient_single_lambda và test_equal_source_exposure_with_target_cycle, target label=None/loader ngắn hơn source.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_experiments -v → feature FAIL.
+- [x] Implement word/char TF-IDF+LR, majority/length diagnostics, frozen-feature control một backbone; same splits/preprocessing/evaluator và registered tuning/seed budget. Sparse bundle có fitted vectorizer/classifier; chỉ load trusted local artifacts. Historical 12-run matrix chỉ tham khảo.
+- [x] DANN conditional: mặc định off; bật thiếu independent adaptation pool phải fail. Source loader quyết định epoch, cycle target độc lập, bỏ dev×15/min-length. Lclass+Ldomain với GRL coefficient λ(t) → encoder domain gradient −λ∇Ld; Ldomain là mean của source-domain CE mean và target-domain CE mean. Ghi exposures/actual updates/extra target cost. Chưa implement thì từ chối enable, không silently dùng nhánh cũ. λ² hiện tại không tự chứng minh objective vô hiệu.
+- [x] Run GREEN: cùng command → PASS; real experiments chưa nằm trong correctness gate.
+- [x] Commit dự kiến: test: establish comparable baseline and adaptation protocols.
 
 ### Task 8 — T8 — Reproducibility handoff và experiments mới (depends T1–T7)
 
 **Files:** Modify README.md, requirements-lock.txt; create tests/test_reproducibility.py; tạo configs/experiments/*.json khi data/budget xác định; CI tối thiểu nếu cần.
 **Interfaces:** Consumes APIs T1–T7; produces run directories T1, frozen protocol T6, MetricReport T5, không thêm pipeline khác.
-- [ ] RED: test_metrics_recompute_from_saved_scores; test_split_manifest_mutation_rejected; test_completed_run_requires_all_artifacts. Saved scores/threshold/labels tái tạo counts/metrics, seeded bootstrap ổn định.
-- [ ] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_reproducibility -v → feature FAIL.
-- [ ] Implement README commands/preconditions/offline limits; minimal data/model cards; completion status riêng train/calibrate/evaluate, parent artifact hashes; missing stages không được ghi verified. Lock/environment đã bắt đầu T1. Nếu CI: same offline CPU suite, không data/model downloads; CUDA checks optional có skipped reasons.
-- [ ] Run GREEN: cùng command rồi .venv/Scripts/python.exe -B -m unittest discover -s tests -v → PASS trong locked environment.
+- [x] RED: test_metrics_recompute_from_saved_scores; test_split_manifest_mutation_rejected; test_completed_run_requires_all_artifacts. Saved scores/threshold/labels tái tạo counts/metrics, seeded bootstrap ổn định.
+- [x] Run RED: .venv/Scripts/python.exe -B -m unittest tests.test_reproducibility -v → feature FAIL.
+- [x] Implement README commands/preconditions/offline limits; minimal data/model cards; completion status riêng train/calibrate/evaluate, parent artifact hashes; missing stages không được ghi verified. Lock/environment đã bắt đầu T1. Nếu CI: same offline CPU suite, không data/model downloads; CUDA checks optional có skipped reasons.
+- [x] Run GREEN: cùng command rồi .venv/Scripts/python.exe -B -m unittest discover -s tests -v → PASS trong locked environment.
 - [ ] Experiment gate: chỉ real runs khi data rights/identity, split counts, FPR budget, compute cap đã ghi actual config/protocol và có quyền training/download. Không cần runtime cũ; thiếu real data không chặn offline engineering.
-- [ ] Commit dự kiến: docs: document reproducible runs and frozen evaluation protocol.
+- [x] Commit dự kiến: docs: document reproducible runs and frozen evaluation protocol.
 
 ### Bộ experiments tối thiểu sau correctness
 
@@ -170,7 +170,7 @@ Audit coverage: F01/F07→T5/T6; F02/F09→T1/T2; F03/F04→T4/T7; F05→T1/T8; 
 ## Điểm chưa chắc và go/no-go
 
 Chưa có local data/original groups/licenses/hash, hardware/time cap và FPR budget. Đây là required real-run inputs, không tự coi lựa chọn đề xuất là yêu cầu đã chốt. Không sửa official test để có tỷ lệ đẹp; thiếu independent holdout chỉ report exploratory.
-Python3.11/unittest là đề xuất engineering, không phải environment đã cài/verified; nếu không khả thi cập nhật T1/lock trước dependent tasks. New files và tests trong plan chưa tồn tại/chưa chạy.
+Môi trường đã kiểm tra là CPython 3.14.10 trên Windows x64 với PyTorch CPU và unittest. Xem lock cho các phiên bản cụ thể.
 
 ## Self-Review và handoff
 
@@ -180,4 +180,31 @@ Python3.11/unittest là đề xuất engineering, không phải environment đã
 - [x] Review Focus: năm failure modes có tests; environment đưa đầu, actual PEFT/offline restore có T3/T6.
 - [x] Proportion: mô tả decisions/interfaces/assertions, không chép implementation bodies hoặc thêm hạ tầng không cần.
 
-Checklist trên là self-review tài liệu, **không phải runtime test pass**. Chưa chọn execution method và chưa có quyền implementation trong lượt này. Khi người dùng yêu cầu triển khai, đề xuất native theo dependencies cho core refactor hoặc subagent-driven nếu muốn independent review từng task; không cần quyết định đó để hoàn tất sửa plan.
+Checklist này ghi phạm vi thiết kế. Nhật ký bên dưới ghi kết quả test và review.
+
+## Nhật ký triển khai và review
+
+Triển khai tuần tự trên worktree `codex/detector-pipeline`. Bảng ghi commit gốc và commit sửa theo review. Số test là bằng chứng tại từng mốc.
+
+| Task | Commits | Review và phạm vi đã kiểm tra |
+|---|---|---|
+| T1 | `f6324dc`, `7f23915` | Đã duyệt. 4 test config/provenance và CLI help. Smoke CPU dùng Transformers/PEFT thật và `pip check` pass. |
+| T2 | `163a35e`, `d6b299c` | Đã duyệt. 14 test offline đến mốc T2. Kiểm tra trùng lặp, namespace, role isolation và lineage. |
+| T3 | `bf83e8d` | Đã duyệt. 19 test offline đến mốc T3. Restore head, adapters và weights thật của mô hình nhỏ. Metadata kiến trúc được siết thêm ở T6. |
+| T4 | `2500f36`, `5fe5eb0` | Đã duyệt. 29 test offline đến mốc T4. Resume CPU qua ranh giới epoch và logic mô phỏng scaler skip. |
+| T5 | `c95e5ba` | Đã duyệt. 37 test offline đến mốc T5. Quy tắc threshold, metrics, bootstrap và hỗ trợ lớp/nhóm. |
+| T6 | `81f5b15`, `56b397e` | Đã duyệt. 48 test offline đến mốc T6. Năm lệnh, bundle di động, và checkpoint thuộc đúng run. |
+| T7 | `9a01707`, `5be3ded` | Đã duyệt. 56 test ở commit đầu, 24 test của các suite bị ảnh hưởng sau sửa. Baseline sparse/frozen, shortlist và protocol đã đăng ký. |
+| T8 | Commit bàn giao | 69 test offline trên bản bàn giao, gồm 9 test reproducibility. Kiểm tra completion theo bước, tái tính từ evidence đã lưu, sửa các điểm hoãn từ T2/T5/T6/T7 và áp dụng giới hạn 10.000 đặc trưng của E1. Review độc lập đang chờ. |
+
+Các kiểm tra dùng dữ liệu tổng hợp và mô hình nhỏ cục bộ trên Windows x64, CPython 3.14.10 và PyTorch CPU. E0–E3 và E5 vẫn chờ đầu vào được duyệt. E4 còn phụ thuộc trainer DANN và pool adaptation hợp lệ. CUDA và render Matplotlib chưa được kiểm chứng.
+
+### Quyết định triển khai
+
+- Giữ checkout gốc và triển khai trên worktree riêng theo thứ tự phụ thuộc, với review độc lập từng task. Đổi tiền tố tiêu đề Task Tn thành Task n để công cụ xử lý brief đọc được. Baseline ban đầu chỉ có bằng chứng kiểm tra tĩnh.
+- Máy chưa có Python 3.11 tương thích để dùng ngay. T1 kiểm tra và khóa môi trường CPython 3.14.10 x64 riêng bằng smoke CPU offline với Torch/Transformers/PEFT, các thư viện khoa học và `pip check`. T1 chuyển import CLI sang lúc thực thi để help không phụ thuộc thư viện tùy chọn, rồi T6 thay CLI đầy đủ.
+- T2 từng chuyển tiếp `batch_size` rõ ràng qua adapter cũ để giữ hành vi. T3 tạm tách bước lấy weights pretrained của caller cũ khỏi model factory. Các đường chuyển tiếp đó được thay trong T7 khi bỏ runner 12 cấu hình. Không thực hiện tải pretrained.
+- T4 bổ sung tokenizer rõ ràng qua keyword bắt buộc, nhận tokenizer có thể lưu hoặc có fingerprint hành vi ổn định. Resume kiểm tra code, dữ liệu, môi trường và định danh run sở hữu. Grad scale không hợp lệ gây lỗi rõ ràng. T6 yêu cầu metadata kiến trúc hoàn chỉnh khi restore và giữ `fit` độc lập với pipeline managed.
+- T5 để mặc định thận trọng đối với ID nhóm suy ra, cho phép `groups_trustworthy` khi đã xác minh nhóm gốc và dùng chung mẫu nhóm cho bootstrap ghép cặp. Báo số mẫu/nhóm và giới hạn provenance khi đo FPR.
+- T6 dùng tokenizer, JSON kiến trúc và weights cục bộ qua tham số rõ ràng. Random init cần bật tường minh. Model-stage chấm score cho calibration, calibrated-stage có rule đóng băng. Model hash bao phủ toàn bộ đầu vào chấm điểm. Mỗi bước đọc shard đúng vai trò và kiểm tra định danh split toàn cục qua manifest.
+- T7 thêm baseline sparse, diagnostic và frozen-feature vào cùng contract. DANN bị vô hiệu hóa rõ ràng vì trainer và dữ liệu adaptation chưa được xác minh. T8 kiểm tra bằng chứng hoàn thành ở từng bước qua artifact hiện có và API kiểm tra tương ứng.

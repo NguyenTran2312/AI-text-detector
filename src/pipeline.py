@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from configs.config import validate_config
 from src.artifacts import (
-    _directory_lock, _file_sha256, _json_sha256, _read_training_checkpoint, _verify_training_best,
+    _directory_lock, _file_sha256, _json_sha256, _read_training_checkpoint, _training_lock,
+    _verify_training_best,
     create_run, publish_directory, read_json, read_run_manifest, write_json_atomic,
 )
 from src.contracts import (
@@ -18,7 +19,7 @@ from src.contracts import (
 )
 from src.data import get_split, prepare_data
 from src.inference import (
-    PROTOCOL, THRESHOLD, _score_verified, attach_threshold, export_encoder_bundle, get_threshold,
+    DETECTOR, PROTOCOL, THRESHOLD, _score_verified, attach_threshold, export_encoder_bundle, get_threshold,
     load_bundle, require_calibration_protocol, require_output_outside_bundle,
 )
 
@@ -149,6 +150,11 @@ def freeze_model_bundle(
     tokenizer, for_selection: bool = False,
 ) -> ModelBundle:
     """Freeze the selected checkpoint, run config, shortlist, and calibration protocol."""
+    with _training_lock(result.run_dir):
+        return _freeze_model_bundle(cfg, data, result, tokenizer=tokenizer, for_selection=for_selection)
+
+
+def _freeze_model_bundle(cfg, data, result, *, tokenizer, for_selection):
     from src.dataset import tokenizer_sha256
 
     if cfg.calibration_fpr_budget is None:
@@ -160,16 +166,12 @@ def freeze_model_bundle(
         raise ValueError("bundle tokenizer differs from the training tokenizer")
     if result.last_checkpoint != run_dir / "last.pt":
         raise ValueError("selected checkpoint must belong to the training run")
-    last = _read_training_checkpoint(result.last_checkpoint, mmap=True)
-    if last["identity"].get("run_manifest_sha256") != owner_hash:
-        raise ValueError("checkpoint owning run identity mismatch")
-    if last.get("best_epoch") != result.best_epoch or last.get("best_metric") != result.best_metric:
+    best_path, checkpoint_hash, epoch, metric = _selected_training_checkpoint(run_dir, owner_hash)
+    if epoch != result.best_epoch or metric != result.best_metric:
         raise ValueError("selected epoch or metric differs from the last training checkpoint")
-    best_path = _verify_training_best(run_dir, last["best_checkpoint"], result.best_epoch)
     if result.best_checkpoint != best_path:
         raise ValueError("selected checkpoint differs from the last training checkpoint")
-    checkpoint_hash = last["best_checkpoint"]["sha256"]
-    del last
+    completion = _training_completion(provenance, _file_sha256(result.last_checkpoint), checkpoint_hash)
     config = provenance["config"]
     if cfg.calibration_fpr_budget != config["calibration_fpr_budget"]:
         raise ValueError("calibration FPR budget differs from the training run")
@@ -182,6 +184,7 @@ def freeze_model_bundle(
         "run_identity_sha256": provenance["identity_sha256"],
         "run_manifest_sha256": owner_hash,
         "initialization": provenance["initialization"],
+        "training_completion": completion,
         "shortlist": [{
             "run_id": provenance["run_id"],
             "checkpoint_sha256": checkpoint_hash,
@@ -195,6 +198,62 @@ def freeze_model_bundle(
         run_dir / "model", result.best_checkpoint, tokenizer=tokenizer,
         max_len=config["max_len"], protocol=protocol, for_selection=for_selection,
     )
+
+
+def _selected_training_checkpoint(run_dir: Path, owner_digest: str) -> tuple[Path, str, int, float]:
+    last_path = run_dir / "last.pt"
+    if last_path.is_symlink() or not last_path.is_file():
+        raise ValueError("last checkpoint must be a file in the owning run")
+    last = _read_training_checkpoint(last_path, mmap=True)
+    if last["identity"].get("run_manifest_sha256") != owner_digest:
+        raise ValueError("checkpoint owning run identity mismatch")
+    best, epoch, metric = last["best_checkpoint"], last["best_epoch"], last["best_metric"]
+    return _verify_training_best(run_dir, best, epoch), best["sha256"], epoch, metric
+
+
+def _training_completion(provenance: dict, last_digest: str, best_digest: str) -> dict:
+    return {
+        "status": "complete",
+        "parents": {
+            "run_manifest_sha256": _json_sha256(provenance),
+            "data_manifest_sha256": provenance["data"]["manifest_sha256"],
+        },
+        "artifacts": {
+            "last_checkpoint_sha256": last_digest,
+            "selected_checkpoint_sha256": best_digest,
+        },
+    }
+
+
+def verify_training_completion(run_dir: Path) -> dict:
+    """Verify the managed run's provenance, both checkpoints, and exported model-stage bundle."""
+    run_dir = Path(run_dir).resolve()
+    provenance = read_run_manifest(run_dir)
+    bundle = load_bundle(run_dir / "model")
+    if bundle.backend != "encoder" or bundle.manifest["stage"] != "model":
+        raise ValueError("training completion requires the original encoder model-stage bundle")
+    protocol = read_json(bundle.root / PROTOCOL)
+    selection = protocol.get("fit", protocol)
+    completion = selection.get("training_completion")
+    if not isinstance(completion, dict) or not isinstance(completion.get("artifacts"), dict):
+        raise ValueError("missing training completion evidence")
+    last_path = run_dir / "last.pt"
+    if last_path.is_symlink() or not last_path.is_file():
+        raise ValueError("last checkpoint must be a file in the owning run")
+    last_digest = _file_sha256(last_path)
+    if last_digest != completion["artifacts"].get("last_checkpoint_sha256"):
+        raise ValueError("last checkpoint hash mismatch")
+    owner_digest = _json_sha256(provenance)
+    _, best_digest, epoch, metric = _selected_training_checkpoint(run_dir, owner_digest)
+    selected = selection if "fit" in protocol else protocol["shortlist"][0]
+    if (
+        selection.get("run_manifest_sha256") != owner_digest
+        or best_digest != bundle.manifest["files"][DETECTOR]
+        or (selected.get("selected_epoch"), selected.get("validation_value")) != (epoch, metric)
+        or completion != _training_completion(provenance, last_digest, best_digest)
+    ):
+        raise ValueError("training completion does not match run provenance or checkpoints")
+    return completion
 
 
 def calibration_protocol(data: PreparedData, budget: float) -> dict:
@@ -248,6 +307,7 @@ def run_calibrate(model_root: Path, prepared: Path, output: Path) -> ModelBundle
 
 def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
     """Apply the frozen rule to the registered final split and append an audit event."""
+    from src.error_analysis import _evaluation_artifact_hashes
     from src.evaluate import evaluate_scores
 
     bundle = load_bundle(bundle_root)
@@ -280,6 +340,15 @@ def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
             },
             "threshold": asdict(rule),
             "scores": _output_rows(scores, records, rule, include_labels=True),
+        }
+        payload["evaluation_completion"] = {
+            "status": "complete",
+            "parents": {
+                "calibrated_manifest_sha256": _json_sha256(bundle.manifest),
+                "data_manifest_sha256": protocol["data_manifest_sha256"],
+                "final_test_sha256": final_hash,
+            },
+            "artifacts": _evaluation_artifact_hashes(payload),
         }
         with publish_directory(output / event_id) as path:
             write_json_atomic(path / "evaluation.json", payload)
