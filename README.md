@@ -39,9 +39,11 @@ Tạo file cấu hình JSON với `paths` theo vai trò hoặc với nguồn g�
 & .venv/Scripts/python.exe -B cli.py predict --bundle calibrated --input new-input.jsonl --output predictions
 ```
 
+`train` đối chiếu dữ liệu train và validation với hash của từng split đã chuẩn bị, kiểm tra hai tập không trùng ID và nhóm, và yêu cầu `split_ids` hoặc `development_ratios` khớp với lần `prepare`. Có thể bỏ `paths` khỏi cấu hình train. Nếu khai báo, toàn bộ đường dẫn phải khớp manifest. Seed huấn luyện độc lập với seed phân bổ đã ghi trong manifest.
+
 `train` dùng tokenizer Transformers nhanh có thể lưu cục bộ, pad token và padding bên phải, kiến trúc JSON có `model_type` và raw state dict của encoder khớp kiến trúc. Dùng `--allow-random-init` thay `--initial-weights` cho thử nghiệm tổng hợp. Khi dừng ở ranh giới epoch trước lúc xuất bundle, dùng `--resume-from <run>/last.pt` thay cờ khởi tạo và giữ nguyên cấu hình, dữ liệu, tokenizer, mã và môi trường của lượt chạy đó.
 
-`calibrate` đọc tập calibration, chọn ngưỡng cho recall cao nhất trong giới hạn FPR thực nghiệm rồi đóng băng ngưỡng. Nếu không có recall dương trong ngân sách, rule `reject_all` trả Human cho mọi score. `evaluate` áp dụng rule lên final test và ghi sự kiện kiểm toán theo UUID. `predict` dùng cùng rule với `--input` hoặc một shard `predict` đã chuẩn bị qua `--prepared`. Các thư mục artifact mới báo lỗi khi trùng đích. Giữ thư mục đánh giá chung khi cần ghi lịch sử đánh giá lặp lại trên cùng split.
+`calibrate` đọc tập calibration, chọn ngưỡng cho recall cao nhất trong giới hạn FPR thực nghiệm rồi đóng băng ngưỡng. Nếu không có recall dương trong ngân sách, rule `reject_all` trả Human cho mọi score. `evaluate` áp dụng rule lên final test và ghi sự kiện kiểm toán theo UUID. `predict` dùng cùng rule với `--input` hoặc một shard `predict` đã chuẩn bị qua `--prepared`. Các thư mục artifact mới báo lỗi khi trùng đích. Giữ thư mục đánh giá chung để ghi lịch sử đánh giá lặp lại trên cùng tập cuối. `final_cohort_sha256` nhận diện tập qua ID, văn bản và nhãn, độc lập với thứ tự và nhóm suy ra. `final_test_sha256` giữ định danh split chính xác của protocol. Sự kiện cũ thiếu văn bản được đối chiếu theo hash split chính xác.
 
 ## Kiểm chứng kết quả theo bước
 
@@ -51,6 +53,8 @@ Tạo file cấu hình JSON với `paths` theo vai trò hoặc với nguồn g�
 | Calibrate | `calibrated/manifest.json` có `calibration_completion` gắn với manifest của model cha và split calibration. `src.inference.load_bundle(path)` kiểm tra thành viên và ngưỡng đã ràng buộc với model, protocol và split. Bundle cũ thiếu mục completion vẫn có thể chấm điểm nếu qua kiểm tra tương thích. |
 | Evaluate | `evaluation-events/<uuid>/evaluation.json` lưu hash của bundle đã calibration, manifest dữ liệu và split cuối cùng, rule, score, nhãn, nhóm và báo cáo T5. `src.error_analysis.verify_evaluation_completion(path)` kiểm tra bằng chứng và tái tạo `MetricReport` từ file. Để đối chiếu nguồn, so các hash cha đã ghi với artifact và manifest gốc. |
 | Predict | `predictions/predictions.json` lưu score và quyết định theo thứ tự ID, không kèm nhãn. |
+
+Sự kiện đánh giá ghi provenance từ manifest và `report_status: exploratory` với lý do `independent_holdout_unverified`. Thông tin nguồn đầy đủ trong manifest chỉ xác nhận mức độ ghi nhận provenance.
 
 Báo cáo dùng ngưỡng đã đóng băng cho confusion matrix, macro-F1, FPR và TPR. ROC-AUC, average precision và `fpr_at_95_tpr` là các chỉ số mô tả xếp hạng. `fpr_at_95_tpr` chỉ dùng điểm ROC quan sát được có TPR ít nhất 95%. Khoảng tin cậy và chỉ số thiếu điều kiện có lý do trong `undefined_reasons`. CLI dùng mặc định thận trọng với ID nhóm suy ra và ghi lý do nếu thiếu bằng chứng để tính khoảng tin cậy. Sau khi xác minh nhóm gốc độc lập, API `evaluate_scores(..., groups_trustworthy=True)` dùng bootstrap với seed cố định khi đủ số nhóm. FPR đo được trên một tập hữu hạn không bảo đảm FPR khi triển khai.
 

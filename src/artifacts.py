@@ -368,10 +368,9 @@ def read_run_manifest(run_dir: Path, *, required: bool = True) -> dict | None:
     return manifest
 
 
-def _training_provenance(run_dir: Path, *, require_run_manifest: bool) -> dict:
+def _training_provenance(run_dir: Path, manifest: dict | None) -> dict:
     """Bind a checkpoint to its Git identity and, when present, its validated owner."""
     code = _code_identity()
-    manifest = read_run_manifest(run_dir, required=require_run_manifest)
     if manifest is not None and manifest["code"] != code:
         raise ValueError(f"run manifest code identity mismatch: {run_dir / RUN_MANIFEST_NAME}")
     return {

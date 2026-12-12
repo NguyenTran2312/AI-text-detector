@@ -15,10 +15,10 @@ from configs.config import config_snapshot, validate_config
 from src.artifacts import (
     _best_checkpoint_name, _environment_identity, _file_sha256, _json_sha256,
     _read_detector, _restore_detector_state, _save_training, _training_lock, _training_provenance,
-    restore_training, save_detector,
+    read_run_manifest, restore_training, save_detector,
 )
 from src.contracts import DANN_UNAVAILABLE, PipelineConfig, PreparedData, TrainingResult
-from src.data import get_split
+from src.data import training_rows
 from src.dataset import TextDetectionDataset, make_loader, tokenizer_sha256
 from src.model import describe_model
 
@@ -34,6 +34,7 @@ def fit(
 
     Supply a built-in fast Transformers tokenizer or a custom tokenizer whose
     training_fingerprint() returns a stable string describing its encoding and padding.
+    Managed runs require prepared rows that match the owning run's data and configuration.
     """
     validate_config(cfg)
     description = describe_model(model)
@@ -47,15 +48,6 @@ def fit(
         if config[key] != value:
             raise ValueError(f"model and training configuration differ on {key}")
 
-    records = {role: get_split(data, role) for role in ("train", "validation")}
-    for role, rows in records.items():
-        if not rows:
-            raise ValueError(f"{role} split is empty")
-        if any(type(row.label) is not int or row.label not in (0, 1) for row in rows):
-            raise ValueError(f"{role} split requires binary labels")
-    if set(data.split_ids["train"]) & set(data.split_ids["validation"]):
-        raise ValueError("train and validation splits overlap")
-
     device, precision = _training_precision(cfg.precision)
     logger.info("Training device=%s precision=%s validation_precision=fp32", device, precision)
     run_dir = Path(run_dir).resolve()
@@ -64,14 +56,22 @@ def fit(
         raise ValueError("resume_from must be the run directory's last.pt")
 
     with _training_lock(run_dir):
-        if require_run_manifest and resume_from is not None and (run_dir / "model").exists():
+        owner = read_run_manifest(run_dir, required=require_run_manifest)
+        managed = owner is not None and (require_run_manifest or "initialization" in owner)
+        if managed and resume_from is not None and (run_dir / "model").exists():
             raise ValueError("the owning run already published its frozen model bundle")
         if resume_from is None and last_checkpoint.exists():
             raise FileExistsError(f"training checkpoint already exists: {last_checkpoint}")
+        records = training_rows(data, configs=(cfg,) if managed else ())
         identity = _training_identity(
             config, data, records, description, tokenizer, device, precision,
         )
-        identity.update(_training_provenance(run_dir, require_run_manifest=require_run_manifest))
+        if managed:
+            if owner["data"] != {"manifest_sha256": identity["data"]["manifest_sha256"]}:
+                raise ValueError("owning run data identity mismatch")
+            if _json_sha256(owner["config"]) != identity["config_sha256"]:
+                raise ValueError("owning run configuration differs from the training configuration")
+        identity.update(_training_provenance(run_dir, owner))
         return _fit_run(
             model, records, cfg, run_dir, last_checkpoint, resume_from is not None,
             tokenizer, device, precision, identity,

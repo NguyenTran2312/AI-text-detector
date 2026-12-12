@@ -12,7 +12,7 @@ from configs.config import config_snapshot, load_config
 from src.artifacts import _code_identity, _json_sha256, publish_directory, read_json, write_json_atomic
 from src.baselines import fit_baseline, local_encoder_inputs, tfidf_fit_parameters
 from src.contracts import DANN_UNAVAILABLE, ModelBundle, PipelineConfig, PreparedData, ThresholdArtifact
-from src.data import get_split
+from src.data import training_rows
 from src.inference import PROTOCOL, register_model_bundle, score_records
 from src.pipeline import TRAIN_ROLES, calibration_protocol, freeze_model_bundle, load_prepared, run_train
 
@@ -30,6 +30,9 @@ _ENCODER_OPTIONS = (
     "learning_rate", "weight_decay", "warmup_ratio", "max_grad_norm", "epochs", "patience",
     "batch_size", "accum_steps", "precision", "num_workers", "pin_memory",
 )
+_ENCODER_FLOAT_OPTIONS = {
+    "head_dropout", "lora_dropout", "learning_rate", "weight_decay", "warmup_ratio", "max_grad_norm",
+}
 
 
 def run_experiments(config_paths: tuple[Path, ...], data: PreparedData) -> tuple[Path, ...]:
@@ -121,37 +124,16 @@ def run_experiments(config_paths: tuple[Path, ...], data: PreparedData) -> tuple
 
 
 def _registered_rows(configs: tuple[PipelineConfig, ...], data: PreparedData) -> tuple:
-    manifest = data.manifest
-    plan = manifest["split_plan"]
-    hashes = manifest["split_hashes"]
-    if "calibration" not in hashes:
+    if "calibration" not in data.manifest["split_hashes"]:
         raise ValueError("experiment registration requires a prepared calibration split identity")
-    expected_paths = {role: str(Path(value["path"]).resolve()) for role, value in manifest["inputs"].items()}
-    for cfg in configs:
-        config = config_snapshot(cfg)
-        if (
-            cfg.output_root != configs[0].output_root
-            or cfg.calibration_fpr_budget != configs[0].calibration_fpr_budget
-            or _json_sha256(cfg.split_ids) != _json_sha256(plan["explicit_ids"])
-            or cfg.development_ratios != plan["development_ratios"]
-            or (cfg.paths and config["paths"] != expected_paths)
-        ):
-            raise ValueError("experiment configs must share the prepared split plan, output_root, and calibration budget")
-
-    roles = ("train", "validation")
-    train, validation = (get_split(data, role) for role in roles)
-    for role, rows in zip(roles, (train, validation), strict=True):
-        if (
-            not rows
-            or any(type(row.label) is not int or row.label not in (0, 1) for row in rows)
-            or _json_sha256([asdict(row) for row in rows]) != hashes.get(role)
-        ):
-            raise ValueError(f"{role} rows must match the prepared, nonempty binary-labeled split")
-    if {row.id for row in train} & {row.id for row in validation}:
-        raise ValueError("train and validation records overlap")
-    if {row.group_id for row in train} & {row.group_id for row in validation}:
-        raise ValueError("train and validation groups overlap")
-    return train, validation
+    if any(
+        cfg.output_root != configs[0].output_root
+        or cfg.calibration_fpr_budget != configs[0].calibration_fpr_budget
+        for cfg in configs
+    ):
+        raise ValueError("experiment configs must share output_root and calibration budget")
+    records = training_rows(data, configs=configs)
+    return records["train"], records["validation"]
 
 
 def _plan_candidates(configs: tuple[PipelineConfig, ...]) -> tuple:
@@ -166,7 +148,11 @@ def _plan_candidates(configs: tuple[PipelineConfig, ...]) -> tuple:
         initialization = None
         if kind is None:
             options = _ENCODER_OPTIONS + (_LORA_OPTIONS if cfg.training_mode == "lora" else ())
-            tuning = {key: config[key] for key in options}
+            # Float knobs use one variant identity for integer aliases and signed zero.
+            tuning = {
+                key: float(config[key]) + 0.0 if key in _ENCODER_FLOAT_OPTIONS else config[key]
+                for key in options
+            }
         elif kind != "majority":
             tuning = {"baseline_c": float(cfg.baseline_c)}
             if (tfidf := tfidf_fit_parameters(kind)) is not None:

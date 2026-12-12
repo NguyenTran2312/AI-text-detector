@@ -15,6 +15,7 @@ from src.contracts import (
     DEVELOPMENT_ROLES, INPUT_ROLES, SPLIT_ROLES, PipelineConfig, PreparedData, Record,
 )
 
+TRAIN_ROLES = ("train", "validation")
 _RECORD_ROLES = (*SPLIT_ROLES, "predict")
 _GROUP_FIELDS = ("group_id", "document_id", "prompt_id")
 _NEAR_FINGERPRINTS = 8
@@ -128,6 +129,58 @@ def get_split(data: PreparedData, role: str) -> tuple[Record, ...]:
         raise ValueError(f"unknown split role: {role}")
     by_id = {record.id: record for record in data.records}
     return tuple(by_id[record_id] for record_id in data.split_ids.get(role, ()))
+
+
+def training_rows(
+    data: PreparedData, *, configs: tuple[PipelineConfig, ...] = (),
+) -> dict[str, tuple[Record, ...]]:
+    """Select binary-labeled fit rows and bind them to preparation for managed configs."""
+    try:
+        records = {role: get_split(data, role) for role in TRAIN_ROLES}
+    except KeyError as error:
+        raise ValueError(f"training split references a missing record: {error}") from error
+
+    for role, rows in records.items():
+        if not rows:
+            raise ValueError(f"{role} split is empty")
+        if any(type(row.label) is not int or row.label not in (0, 1) for row in rows):
+            raise ValueError(f"{role} split requires binary labels")
+    train, validation = (records[role] for role in TRAIN_ROLES)
+    if {row.id for row in train} & {row.id for row in validation}:
+        raise ValueError("train and validation records overlap")
+
+    if configs:
+        hashes = data.manifest.get("split_hashes")
+        if not isinstance(hashes, dict):
+            raise ValueError("missing prepared split hashes")
+        for role, rows in records.items():
+            if _digest([asdict(row) for row in rows]) != hashes.get(role):
+                raise ValueError(f"{role} rows must match the prepared split")
+        if {row.group_id for row in train} & {row.group_id for row in validation}:
+            raise ValueError("train and validation groups overlap")
+        _validate_training_plan(data.manifest, configs)
+    return records
+
+
+def _validate_training_plan(manifest: dict, configs: tuple[PipelineConfig, ...]) -> None:
+    plan = manifest.get("split_plan")
+    if not isinstance(plan, dict) or not {"explicit_ids", "development_ratios"} <= plan.keys():
+        raise ValueError("missing prepared split plan")
+    try:
+        expected_paths = {
+            role: Path(details["path"]).resolve() for role, details in manifest["inputs"].items()
+        }
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("invalid prepared input paths") from error
+    # The preparation seed owns allocation. Each config seed owns fitting.
+    for cfg in configs:
+        if (
+            _digest(cfg.split_ids) != _digest(plan["explicit_ids"])
+            or cfg.development_ratios != plan["development_ratios"]
+        ):
+            raise ValueError("training configuration must match the prepared split plan")
+        if cfg.paths and {role: path.resolve() for role, path in cfg.paths.items()} != expected_paths:
+            raise ValueError("training configuration must match the prepared input paths")
 
 
 def _digest(value: object) -> str:

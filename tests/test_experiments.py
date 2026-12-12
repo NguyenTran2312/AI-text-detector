@@ -132,7 +132,7 @@ class ExperimentTests(unittest.TestCase):
         )
         for role in ("calibration", "final_test"):
             (self.prepared / f"{role}.jsonl").rename(self.root / f"parked-{role}.jsonl")
-        with patch("ablation.get_split", wraps=get_split) as splits:
+        with patch("src.data.get_split", wraps=get_split) as splits:
             selected = run_experiments(configs, self.data)
         self.assertEqual({"train", "validation"}, {call.args[1] for call in splits.call_args_list})
         self.assertEqual(2, len(selected))

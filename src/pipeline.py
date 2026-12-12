@@ -17,7 +17,7 @@ from src.artifacts import (
 from src.contracts import (
     DANN_UNAVAILABLE, ModelBundle, PipelineConfig, PreparedData, Record, SPLIT_ROLES, TrainingResult,
 )
-from src.data import get_split, prepare_data
+from src.data import TRAIN_ROLES, get_split, prepare_data, training_rows
 from src.inference import (
     DETECTOR, PROTOCOL, THRESHOLD, _score_verified, attach_threshold, export_encoder_bundle, get_threshold,
     load_bundle, require_calibration_protocol, require_output_outside_bundle,
@@ -25,7 +25,6 @@ from src.inference import (
 
 _PREPARED_MANIFEST = "manifest.json"
 _ROLES = (*SPLIT_ROLES, "predict")
-TRAIN_ROLES = ("train", "validation")
 
 
 def run_prepare(cfg: PipelineConfig, output: Path) -> Path:
@@ -86,6 +85,7 @@ def run_train(
         raise ValueError(DANN_UNAVAILABLE)
     if cfg.baseline_kind is not None:
         raise ValueError("run_train fits the encoder head; use the experiment runner for baseline_kind")
+    training_rows(data, configs=(cfg,))
 
     import torch
 
@@ -323,13 +323,20 @@ def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
     scores = _score_verified(bundle, records)
     report = evaluate_scores(scores, records, rule)
     final_hash = protocol["split_hashes"]["final_test"]
+    cohort_hash = _json_sha256(sorted((row.id, row.text, row.label) for row in records))
     event_id = str(uuid4())
     output = Path(output).resolve()
     with _directory_lock(output, ".evaluation.lock"):
         prior = []
         for previous in sorted(output.glob("*/evaluation.json")):
             event = read_json(previous)["event"]
-            if event["final_test_sha256"] == final_hash:
+            previous_cohort = event.get("final_cohort_sha256")
+            if previous_cohort is None:
+                # Legacy score files have no text for reconstructing a cohort digest.
+                same_cohort = event["final_test_sha256"] == final_hash
+            else:
+                same_cohort = previous_cohort == cohort_hash
+            if same_cohort:
                 prior.append(event["id"])
         payload = asdict(report) | {
             "schema_version": 1,
@@ -339,6 +346,10 @@ def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
                 "kind": "frozen_final_test",
                 "prior_event_ids": prior,
                 "final_test_sha256": final_hash,
+                "final_cohort_sha256": cohort_hash,
+                "provenance": data.manifest.get("provenance"),
+                "report_status": "exploratory",
+                "report_reasons": ["independent_holdout_unverified"],
                 "protocol_sha256": bundle.manifest["files"][PROTOCOL],
                 "threshold_sha256": bundle.manifest["files"][THRESHOLD],
                 "model_hash": bundle.manifest["model_hash"],

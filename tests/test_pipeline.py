@@ -1,7 +1,7 @@
 """Exercise the supported pipeline with tiny local assets and synthetic records."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 from io import StringIO
 import json
@@ -24,12 +24,14 @@ from transformers import AutoModel, PreTrainedTokenizerFast
 
 import cli
 from configs.config import load_config
-from src.artifacts import load_detector, save_detector
+from src.artifacts import _json_sha256, create_run, load_detector, save_detector
 from src.contracts import Record
+from src.data import get_split
 from src.error_analysis import read_scored_output, run_error_analysis
 from src.inference import load_bundle, score_records
 from src.model import build_detector
 from src.pipeline import freeze_model_bundle, load_prepared, run_train
+from src.train import fit
 from tests.fixtures import offline_model, tiny_backbone_config
 
 
@@ -309,6 +311,99 @@ class PipelineTests(unittest.TestCase):
             run_train(replace(cfg, run_id="other-run"), data, self.root / "other",
                       resume_from=first.last_checkpoint, tokenizer=self.tokenizer,
                       backbone_config=self.backbone)
+
+    def test_managed_training_rejects_changed_rows_and_overlapping_groups(self):
+        cfg = replace(load_config(self.config, {}), run_id=None)
+        data = load_prepared(self.prepared, ("train", "validation"))
+        train = get_split(data, "train")
+        validation = get_split(data, "validation")
+        changed = replace(train[0], text="substituted text", label=1 - train[0].label)
+        shared_group = replace(train[0], group_id=validation[0].group_id)
+        shared_digest = _json_sha256([asdict(row) for row in (shared_group, *train[1:])])
+        group_manifest = data.manifest | {
+            "split_hashes": data.manifest["split_hashes"] | {"train": shared_digest},
+        }
+        for case, altered, message in (
+            ("changed-row", replace(data, records=(changed, *data.records[1:])), "train rows must match"),
+            ("changed-order", replace(data, split_ids=data.split_ids | {
+                "train": data.split_ids["train"][::-1],
+            }), "train rows must match"),
+            ("overlapping-groups", replace(
+                data, records=(shared_group, *data.records[1:]), manifest=group_manifest,
+            ), "train and validation groups overlap"),
+        ):
+            with self.subTest(case=case), offline_model():
+                target = self.root / "runs" / case
+                with patch("src.train._fit_run", side_effect=AssertionError("training started")):
+                    with self.assertRaisesRegex(ValueError, message):
+                        run_train(
+                            cfg, altered, target, tokenizer=self.tokenizer,
+                            backbone_config=self.backbone, allow_random_init=True,
+                        )
+                self.assertFalse(target.exists())
+
+    def test_low_level_managed_fit_validates_rows_and_owner(self):
+        cfg = replace(load_config(self.config, {}), run_id=None)
+        data = load_prepared(self.prepared, ("train", "validation"))
+        altered = replace(data, records=(replace(data.records[0], text="substituted"), *data.records[1:]))
+        for case, fitted, owner_manifest, owner_cfg, require_owner, message in (
+            ("explicit-owner", altered, data.manifest, cfg, True, "train rows must match"),
+            ("initialized-owner", altered, data.manifest, cfg, False, "train rows must match"),
+            ("different-manifest", data, data.manifest | {"fixture": "other preparation"}, cfg, True,
+             "owning run data"),
+            ("different-config", data, data.manifest, replace(cfg, seed=cfg.seed + 1), True,
+             "owning run configuration"),
+        ):
+            with self.subTest(case=case), offline_model():
+                owner = create_run(owner_cfg, owner_manifest, run_dir=self.root / "runs" / case,
+                                   initialization={"kind": "random"})
+                model = build_detector(cfg, self.backbone, None)
+                with patch("src.train._fit_run", side_effect=AssertionError("training started")):
+                    with self.assertRaisesRegex(ValueError, message):
+                        fit(model, fitted, cfg, owner, tokenizer=self.tokenizer,
+                            require_run_manifest=require_owner)
+                self.assertFalse((owner / "last.pt").exists())
+
+    def test_cli_training_checks_preparation_config_without_holdout_shards(self):
+        prepared = self.root / "training-only"
+        prepared.mkdir()
+        for name in ("manifest.json", "train.jsonl", "validation.jsonl"):
+            shutil.copyfile(self.prepared / name, prepared / name)
+        training = self.read_json(self.config)
+        splits = training["split_ids"]
+        swapped = splits | {"train": splits["validation"], "validation": splits["train"]}
+        changed_paths = training["paths"] | {"train": "different-train.jsonl"}
+        for name, fields, message in (
+            ("conflicting-plan", {"split_ids": swapped}, "prepared split plan"),
+            ("conflicting-paths", {"paths": changed_paths}, "prepared input paths"),
+        ):
+            with self.subTest(name=name), offline_model():
+                config = self.root / f"{name}.json"
+                config.write_text(json.dumps(training | fields | {"run_id": name}), encoding="utf-8")
+                with patch("src.train._fit_run", side_effect=AssertionError("training started")):
+                    with redirect_stderr(StringIO()) as stderr:
+                        result = cli.main(list(map(str, (
+                            "train", "--config", config, "--prepared", prepared,
+                            "--tokenizer", self.assets, "--backbone-config", self.backbone_file,
+                            "--allow-random-init",
+                        ))))
+                self.assertEqual(result, 2)
+                self.assertIn(message, stderr.getvalue())
+                self.assertFalse((self.root / "runs" / name).exists())
+
+        config = self.root / "new-model-seed.json"
+        config.write_text(json.dumps(training | {
+            "run_id": "new-model-seed", "seed": training["seed"] + 1, "paths": {},
+        }), encoding="utf-8")
+        with offline_model():
+            self.command(
+                "train", "--config", config, "--prepared", prepared,
+                "--tokenizer", self.assets, "--backbone-config", self.backbone_file,
+                "--allow-random-init",
+            )
+        provenance = self.read_json(self.root / "runs" / "new-model-seed" / "run_manifest.json")
+        self.assertEqual(provenance["config"]["seed"], training["seed"] + 1)
+        self.assertEqual(provenance["initialization"]["seed"], training["seed"] + 1)
 
     def test_each_stage_reads_only_its_role_and_rejects_changed_shard(self):
         calibration = self.root / "calibration-only"

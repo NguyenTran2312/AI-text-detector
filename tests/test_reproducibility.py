@@ -1,14 +1,16 @@
 """Reproduce finalized stage evidence using the offline pipeline and synthetic records."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
+import json
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import torch
 
-from ablation import run_experiments
+from ablation import _plan_candidates, run_experiments
 from src import error_analysis, pipeline
 from src.artifacts import _file_sha256, _json_sha256, read_json, write_json_atomic
 from src.baselines import fit_baseline
@@ -97,6 +99,90 @@ class ReproducibilityTests(unittest.TestCase):
             write_json_atomic(copy, payload | {"scores": changed})
             with self.assertRaisesRegex(ValueError, "artifact hash"):
                 verify(copy)
+
+    def test_final_audit_links_same_content_after_repreparation(self):
+        with TemporaryDirectory() as temp, offline_model():
+            base = Path(temp)
+            events = base / "events"
+            first_path = pipeline.run_evaluate(self.calibrated, self.prepared, events)
+            first = read_json(first_path)["event"]
+            final_path = self.cfg.paths["final_test"]
+            final_rows = [json.loads(line) for line in final_path.read_text(encoding="utf-8").splitlines()]
+            train_path = base / "train.jsonl"
+            train_path.write_bytes(self.cfg.paths["train"].read_bytes())
+            with train_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(final_rows[0] | {"id": "quarantined-overlap"}) + "\n")
+            reordered = base / "final-reversed.jsonl"
+            _write_rows(reordered, final_rows[::-1])
+
+            for name, changed_paths, expected_ids in (
+                ("quarantined-overlap", {"train": train_path}, self.cfg.split_ids["final_test"]),
+                ("reordered", {"final_test": reordered}, self.cfg.split_ids["final_test"][::-1]),
+            ):
+                with self.subTest(preparation=name):
+                    stage = base / name
+                    cfg = replace(self.cfg, paths=self.cfg.paths | changed_paths)
+                    prepared = pipeline.run_prepare(cfg, stage / "prepared")
+                    data = pipeline.load_prepared(prepared, pipeline.TRAIN_ROLES)
+                    if name == "quarantined-overlap":
+                        self.assertEqual(
+                            [("quarantined-overlap", "official_test_overlap")],
+                            [(row["id"], row["reason"]) for row in data.manifest["quarantine"]],
+                        )
+                        self.assertEqual(self.data.records, data.records)
+                        self.assertEqual(self.data.manifest["inputs"]["final_test"],
+                                         data.manifest["inputs"]["final_test"])
+                    tokenizer = _tiny_tokenizer()
+                    trained = pipeline.run_train(
+                        cfg, data, stage / "fit", tokenizer=tokenizer,
+                        backbone_config=tiny_backbone_config().to_dict(), allow_random_init=True,
+                    )
+                    model = pipeline.freeze_model_bundle(cfg, data, trained, tokenizer=tokenizer)
+                    calibrated = pipeline.run_calibrate(model.root, prepared, stage / "calibrated")
+                    result = pipeline.run_evaluate(calibrated.root, prepared, events)
+                    payload = read_json(result)
+                    event = payload["event"]
+                    self.assertEqual(expected_ids, tuple(row["id"] for row in payload["scores"]))
+                    self.assertNotEqual(first["final_test_sha256"], event["final_test_sha256"])
+                    self.assertIn(first["id"], event["prior_event_ids"])
+                    self.assertEqual(first["final_cohort_sha256"], event["final_cohort_sha256"])
+                    self.assertEqual(event["final_test_sha256"],
+                                     payload["evaluation_completion"]["parents"]["final_test_sha256"])
+                    error_analysis.verify_evaluation_completion(result)
+
+    def test_final_event_qualifies_holdout_provenance(self):
+        payload = read_json(self.evaluation)
+        event = payload["event"]
+        self.assertEqual(self.data.manifest["provenance"], event.get("provenance"))
+        self.assertEqual("exploratory", event["provenance"]["status"])
+        self.assertIn("missing_license", event["provenance"]["reasons"])
+        self.assertEqual("exploratory", event.get("report_status"))
+        self.assertIn("independent_holdout_unverified", event["report_reasons"])
+        event["provenance"]["reasons"].append("changed")
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "evaluation.json"
+            write_json_atomic(path, payload)
+            with self.assertRaisesRegex(ValueError, "evaluation artifact hash mismatch"):
+                error_analysis.verify_evaluation_completion(path)
+
+    def test_legacy_final_event_matches_only_by_available_exact_identity(self):
+        payload = read_json(self.evaluation)
+        event = payload["event"]
+        for key in ("final_cohort_sha256", "provenance", "report_status", "report_reasons"):
+            event.pop(key, None)
+        completion = payload["evaluation_completion"]
+        completion["artifacts"] = error_analysis._evaluation_artifact_hashes(payload, completion["parents"])
+        with TemporaryDirectory() as temp, offline_model():
+            events = Path(temp)
+            legacy = events / event["id"] / "evaluation.json"
+            legacy.parent.mkdir()
+            write_json_atomic(legacy, payload)
+            original = legacy.read_bytes()
+            error_analysis.verify_evaluation_completion(legacy)
+            newer = read_json(pipeline.run_evaluate(self.calibrated, self.prepared, events))["event"]
+            self.assertEqual([event["id"]], newer["prior_event_ids"])
+            self.assertRegex(newer.get("final_cohort_sha256", ""), r"^[a-f0-9]{64}$")
+            self.assertEqual(original, legacy.read_bytes())
 
     def test_evaluation_completion_rejects_changed_parent_digests(self):
         verify = error_analysis.verify_evaluation_completion
@@ -247,6 +333,28 @@ class ReproducibilityTests(unittest.TestCase):
             registration = read_json(bundles[0].parents[1] / "registration.json")
             for row in registration["candidates"]:
                 self.assertEqual(10_000, row["tuning"].get("tfidf", {}).get("max_features"))
+
+    def test_effective_encoder_numeric_aliases_preserve_config_snapshots(self):
+        integer = replace(self.cfg, run_id="integer", allow_random_init=True,
+                          lora_dropout=0, head_dropout=0, learning_rate=1,
+                          weight_decay=0, warmup_ratio=0, max_grad_norm=1)
+        decimal = replace(integer, run_id="decimal", seed=integer.seed + 1,
+                          lora_dropout=0.0, head_dropout=-0.0, learning_rate=1.0,
+                          weight_decay=0.0, warmup_ratio=0.0, max_grad_norm=1.0)
+        assets = (None, {"model_type": "roberta"}, {"kind": "random"})
+        with patch("ablation.local_encoder_inputs", return_value=assets):
+            with self.assertRaisesRegex(ValueError, "duplicate tuning variant and seed"):
+                _plan_candidates((integer, replace(decimal, seed=integer.seed)))
+            candidates, seeds, _ = _plan_candidates((integer, decimal))
+        self.assertEqual([integer.seed, decimal.seed], seeds)
+        first, second = candidates["integer"], candidates["decimal"]
+        self.assertEqual(first["variant_sha256"], second["variant_sha256"])
+        for key in ("lora_dropout", "head_dropout", "learning_rate", "weight_decay",
+                    "warmup_ratio", "max_grad_norm"):
+            self.assertIs(type(first["config"][key]), int)
+            self.assertIs(type(second["config"][key]), float)
+            self.assertIs(type(first["tuning"][key]), float)
+            self.assertIs(type(second["tuning"][key]), float)
 
     def test_sparse_fit_caps_and_records_effective_vocabulary(self):
         with TemporaryDirectory() as temp:
