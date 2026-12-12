@@ -233,6 +233,11 @@ def verify_training_completion(run_dir: Path) -> dict:
     if bundle.backend != "encoder" or bundle.manifest["stage"] != "model":
         raise ValueError("training completion requires the original encoder model-stage bundle")
     protocol = read_json(bundle.root / PROTOCOL)
+    if (
+        "data_manifest_sha256" in protocol
+        and protocol["data_manifest_sha256"] != provenance["data"].get("manifest_sha256")
+    ):
+        raise ValueError("frozen protocol data manifest identity mismatch with the owning run")
     selection = protocol.get("fit", protocol)
     completion = selection.get("training_completion")
     if not isinstance(completion, dict) or not isinstance(completion.get("artifacts"), dict):
@@ -341,14 +346,15 @@ def run_evaluate(bundle_root: Path, prepared: Path, output: Path) -> Path:
             "threshold": asdict(rule),
             "scores": _output_rows(scores, records, rule, include_labels=True),
         }
+        parents = {
+            "calibrated_manifest_sha256": _json_sha256(bundle.manifest),
+            "data_manifest_sha256": protocol["data_manifest_sha256"],
+            "final_test_sha256": final_hash,
+        }
         payload["evaluation_completion"] = {
             "status": "complete",
-            "parents": {
-                "calibrated_manifest_sha256": _json_sha256(bundle.manifest),
-                "data_manifest_sha256": protocol["data_manifest_sha256"],
-                "final_test_sha256": final_hash,
-            },
-            "artifacts": _evaluation_artifact_hashes(payload),
+            "parents": parents,
+            "artifacts": _evaluation_artifact_hashes(payload, parents),
         }
         with publish_directory(output / event_id) as path:
             write_json_atomic(path / "evaluation.json", payload)

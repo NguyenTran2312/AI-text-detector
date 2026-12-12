@@ -98,6 +98,41 @@ class ReproducibilityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "artifact hash"):
                 verify(copy)
 
+    def test_evaluation_completion_rejects_changed_parent_digests(self):
+        verify = error_analysis.verify_evaluation_completion
+        original = verify(self.evaluation)
+        with TemporaryDirectory() as temp:
+            altered = Path(temp) / "evaluation.json"
+            for parent in ("calibrated_manifest_sha256", "data_manifest_sha256"):
+                with self.subTest(parent=parent):
+                    payload = read_json(self.evaluation)
+                    parents = payload["evaluation_completion"]["parents"]
+                    parents[parent] = "0" * 64 if parents[parent] != "0" * 64 else "1" * 64
+                    write_json_atomic(altered, payload)
+                    with self.assertRaisesRegex(ValueError, "artifact hash mismatch"):
+                        verify(altered)
+        self.assertEqual(original, verify(self.evaluation))
+
+    def test_training_completion_rejects_rehashed_protocol_for_other_data(self):
+        verify = pipeline.verify_training_completion
+        with TemporaryDirectory() as temp:
+            altered = Path(temp) / self.run_dir.name
+            copytree(self.run_dir, altered)
+            self.assertEqual(verify(self.run_dir), verify(altered))
+            bundle = altered / "model"
+            protocol_path = bundle / "protocol.json"
+            protocol = read_json(protocol_path)
+            original = protocol["data_manifest_sha256"]
+            protocol["data_manifest_sha256"] = "0" * 64 if original != "0" * 64 else "1" * 64
+            write_json_atomic(protocol_path, protocol)
+            manifest_path = bundle / "manifest.json"
+            manifest = read_json(manifest_path)
+            manifest["files"]["protocol.json"] = _file_sha256(protocol_path)
+            write_json_atomic(manifest_path, manifest)
+            self.assertEqual(manifest["model_hash"], load_bundle(bundle).manifest["model_hash"])
+            with self.assertRaisesRegex(ValueError, "data manifest identity mismatch"):
+                verify(altered)
+
     def test_split_manifest_mutation_rejected(self):
         with TemporaryDirectory() as temp:
             scratch = Path(temp)

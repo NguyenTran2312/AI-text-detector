@@ -41,8 +41,10 @@ def _read_scored_payload(payload: dict):
     return scores, rule, records
 
 
-def _evaluation_artifact_hashes(payload: dict) -> dict:
-    return {f"{name}_sha256": _json_sha256(payload[name]) for name in ("event", "threshold", "scores")}
+def _evaluation_artifact_hashes(payload: dict, parents: dict) -> dict:
+    evidence = {name: payload[name] for name in ("event", "threshold", "scores")}
+    evidence["parents"] = parents
+    return {f"{name}_sha256": _json_sha256(value) for name, value in evidence.items()}
 
 
 def verify_evaluation_completion(source: Path) -> MetricReport:
@@ -66,7 +68,7 @@ def verify_evaluation_completion(source: Path) -> MetricReport:
         or event.get("final_test_sha256") != parents["final_test_sha256"]
     ):
         raise ValueError("invalid evaluation completion or parent identities")
-    if completion.get("artifacts") != _evaluation_artifact_hashes(payload):
+    if completion.get("artifacts") != _evaluation_artifact_hashes(payload, parents):
         raise ValueError("evaluation artifact hash mismatch")
     try:
         scores, rule, records = _read_scored_payload(payload)

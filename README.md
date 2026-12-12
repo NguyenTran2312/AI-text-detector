@@ -13,7 +13,12 @@ $env:HF_HUB_DISABLE_TELEMETRY = '1'
 & .venv/Scripts/python.exe -B -m unittest discover -s tests -v
 ```
 
-Suite dùng dữ liệu tổng hợp, tokenizer và mô hình nhỏ cục bộ. Nó kiểm tra lưu/đọc lại mô hình và checkpoint, ranh giới giữa các tập, tính nhất quán của bundle và tái tính báo cáo. Bản khóa ghi phiên bản gói đã kiểm tra. Để khôi phục môi trường offline trên máy khác, cần chuẩn bị sẵn bộ wheel tương thích.
+Suite dùng dữ liệu tổng hợp, tokenizer và mô hình nhỏ cục bộ. Nó kiểm tra lưu/đọc lại mô hình và checkpoint, ranh giới giữa các tập, tính nhất quán của bundle và tái tính báo cáo. Bản khóa ghi phiên bản gói đã kiểm tra. Khi cần tạo môi trường mới offline, dùng CPython 3.14.10 x64 và đặt sẵn toàn bộ wheel tương thích, gồm PyTorch CPU, trong thư mục `wheelhouse`. Lệnh dưới đây giả định `python.exe` trỏ tới interpreter đó.
+
+```powershell
+& python.exe -m venv .venv
+& .venv/Scripts/python.exe -m pip --disable-pip-version-check install --no-index --find-links .\wheelhouse --only-binary=:all: -r requirements-lock.txt
+```
 
 ## Thẻ dữ liệu
 

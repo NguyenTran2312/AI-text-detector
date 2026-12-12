@@ -195,7 +195,7 @@ Triển khai tuần tự trên worktree `codex/detector-pipeline`. Bảng ghi co
 | T5 | `c95e5ba` | Đã duyệt. 37 test offline đến mốc T5. Quy tắc threshold, metrics, bootstrap và hỗ trợ lớp/nhóm. |
 | T6 | `81f5b15`, `56b397e` | Đã duyệt. 48 test offline đến mốc T6. Năm lệnh, bundle di động, và checkpoint thuộc đúng run. |
 | T7 | `9a01707`, `5be3ded` | Đã duyệt. 56 test ở commit đầu, 24 test của các suite bị ảnh hưởng sau sửa. Baseline sparse/frozen, shortlist và protocol đã đăng ký. |
-| T8 | Commit bàn giao | 69 test offline trên bản bàn giao, gồm 9 test reproducibility. Kiểm tra completion theo bước, tái tính từ evidence đã lưu, sửa các điểm hoãn từ T2/T5/T6/T7 và áp dụng giới hạn 10.000 đặc trưng của E1. Review độc lập đang chờ. |
+| T8 | `1f45f33`, commit sửa vòng 1 | 69 test offline ở bản bàn giao đầu. Kiểm tra completion theo bước, tái tính báo cáo, sửa các điểm hoãn từ T2/T5/T6/T7 và áp dụng giới hạn 10.000 đặc trưng của E1. Review vòng 1 yêu cầu đối chiếu bổ sung hash cha khi xác minh train và evaluate. Bản sửa pass 35 test của các suite liên quan và đang chờ review lại. |
 
 Các kiểm tra dùng dữ liệu tổng hợp và mô hình nhỏ cục bộ trên Windows x64, CPython 3.14.10 và PyTorch CPU. E0–E3 và E5 vẫn chờ đầu vào được duyệt. E4 còn phụ thuộc trainer DANN và pool adaptation hợp lệ. CUDA và render Matplotlib chưa được kiểm chứng.
 
