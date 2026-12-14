@@ -1,0 +1,11 @@
+# New serving files were sealed with LF bytes; preserve them on Windows checkout.
+# Existing tracked inference modules retain their historical autocrlf behavior.
+src/serving.py text eol=lf
+src/serving_bundle.py text eol=lf
+src/local_api.py text eol=lf
+serve_api.py text eol=lf
+package_serving.py text eol=lf
+configs/serving_candidates.semeval2024.json text eol=lf
+web/** text eol=lf
+# Research snapshots are byte-preserved evidence, including their original EOLs.
+research/snapshots/** -text whitespace=cr-at-eol

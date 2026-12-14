@@ -1,0 +1,139 @@
+{
+  "date": "2026-12-14",
+  "scope": "source snapshots and aggregate protocols only; no data/weights/predictions",
+  "files": [
+    {
+      "path": "snapshots/raid-clean-frozen-20261213/download_raid.py",
+      "original_run": "raid-clean-frozen-20261213",
+      "original_filename": "download_raid.py",
+      "bytes": 2062,
+      "sha256": "29ceaf14970b48f424b05f1c69fc572a14968331670c076002591eee2f4fcf88"
+    },
+    {
+      "path": "snapshots/raid-clean-frozen-20261213/prepare_raid.py",
+      "original_run": "raid-clean-frozen-20261213",
+      "original_filename": "prepare_raid.py",
+      "bytes": 12498,
+      "sha256": "38c626482387659b6ff4018a73ae3fb58b7e11edea0ec082a87be2bd9efd4cad"
+    },
+    {
+      "path": "snapshots/raid-clean-frozen-20261213/evaluate_raid.py",
+      "original_run": "raid-clean-frozen-20261213",
+      "original_filename": "evaluate_raid.py",
+      "bytes": 7316,
+      "sha256": "10c8b04b150b21325452bb5361af125939206ad2350d3e511301e151bf3b9b1b"
+    },
+    {
+      "path": "snapshots/raid-clean-frozen-20261213/check_evaluation.py",
+      "original_run": "raid-clean-frozen-20261213",
+      "original_filename": "check_evaluation.py",
+      "bytes": 2147,
+      "sha256": "109955a51852e229bc92897436f60c6c4a554dce57eb1a2b0defa69fcd9dadd8"
+    },
+    {
+      "path": "snapshots/raid-clean-frozen-20261213/verify_final.py",
+      "original_run": "raid-clean-frozen-20261213",
+      "original_filename": "verify_final.py",
+      "bytes": 4332,
+      "sha256": "a82f94248ef9bc81c7cdfb6a8e0e35e85763bd3ddac2d6a76442f7fd789a185d"
+    },
+    {
+      "path": "snapshots/raid-clean-frozen-20261213/protocol.json",
+      "original_run": "raid-clean-frozen-20261213",
+      "original_filename": "protocol.json",
+      "bytes": 23324,
+      "sha256": "3b134be6a53957b26092ffe12d966b125ed6ccfef825b26399bf1cbb4e4d3028"
+    },
+    {
+      "path": "snapshots/raid-error-analysis-20261213/analyze.py",
+      "original_run": "raid-error-analysis-20261213",
+      "original_filename": "analyze.py",
+      "bytes": 14064,
+      "sha256": "ada4f58e7847cf25513c7894f2943f49ced42912fd0107ae9f0138f5661fadcf"
+    },
+    {
+      "path": "snapshots/raid-error-analysis-20261213/verify_analysis.py",
+      "original_run": "raid-error-analysis-20261213",
+      "original_filename": "verify_analysis.py",
+      "bytes": 4186,
+      "sha256": "02b544a0663d50d8e879f4b4dad7bf62a7f655c919a3bb705cad22621f6c8420"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/download.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "download.py",
+      "bytes": 2242,
+      "sha256": "00308b323434b41768f4f8f502101e9fd1482a9fa8f3e3025dc62e303705c6c0"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/prepare.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "prepare.py",
+      "bytes": 26471,
+      "sha256": "fc446af035a36b97476b112a7e1127caee7e8e5460302a5c8c6c42db1fca6341"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/prepare_fast.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "prepare_fast.py",
+      "bytes": 27266,
+      "sha256": "66d094d2be222da5668a50cb3a18d723ea1884204476196d6234b7a1746c89dd"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/prepare_packed.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "prepare_packed.py",
+      "bytes": 28229,
+      "sha256": "7907125999c948fe7a9ef30460febd99ca7100bda976fd8fd0eb186cda749315"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/finalize.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "finalize.py",
+      "bytes": 9012,
+      "sha256": "2e5f012aebf211cf600c351eded75a6d3dacd7da7e98121c022d34143fa49e1f"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/verify.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "verify.py",
+      "bytes": 8546,
+      "sha256": "6e0cd2454aa49690230eaa8fb2fb10d3f3a73fa5e881fb03d36b1990eb3c800b"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/test_preparation.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "test_preparation.py",
+      "bytes": 3985,
+      "sha256": "754c1dc272a3e617f15094f7f9cbc60eb827acec779c3a8ed7cb0d3d8e268471"
+    },
+    {
+      "path": "snapshots/p0-splits-20261214/make_report.py",
+      "original_run": "p0-splits-20261214",
+      "original_filename": "make_report.py",
+      "bytes": 13400,
+      "sha256": "bcc769320159aef03b5bc94a6765e02475a861ae8fa53cceea9efbc9938d27f8"
+    },
+    {
+      "path": "snapshots/p0-crowded-audit-20261214/analyze.py",
+      "original_run": "p0-crowded-audit-20261214",
+      "original_filename": "analyze.py",
+      "bytes": 12825,
+      "sha256": "b8f5685561cee8b48974013292f21326c590c15987363be9158a77da8e252945"
+    },
+    {
+      "path": "snapshots/p0-crowded-audit-20261214/verify_and_supplement.py",
+      "original_run": "p0-crowded-audit-20261214",
+      "original_filename": "verify_and_supplement.py",
+      "bytes": 5757,
+      "sha256": "85c22c202beb1265aadca54af7e7e0649036936103b346a8fca94496255f920c"
+    },
+    {
+      "path": "snapshots/p0-crowded-audit-20261214/protocol.json",
+      "original_run": "p0-crowded-audit-20261214",
+      "original_filename": "protocol.json",
+      "bytes": 850,
+      "sha256": "7197ec81c1fa9e018ddfd8095cf8879e0ed39b7c654569f01e49143d02f6ae9f"
+    }
+  ]
+}

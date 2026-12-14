@@ -1,0 +1,10 @@
+{
+  "date_local": "2026-12-14",
+  "scope": "diagnostic audit only, no new split or model scores",
+  "bucket_scope": "Amazon quality-eligible, unique full/prefix views; local counts are lower bounds on original global buckets",
+  "manual_cases": "20 deterministic stratified quarantine examples plus up to eight diagnostic witness pairs; exclude selected record/reviewer/ASIN identities",
+  "manual_cases_are_not_representative": "do not extrapolate certified no-leakage rate",
+  "view_recipe": "same canonical word trigrams, bottom12 blake2b64, minimum16 shingles, max_bucket512, local 254-content-token tokenizer prefix",
+  "protected_semEval_test_text": "not opened for manual error analysis in this audit",
+  "global_bucket_keys_missing": "original integrity artifact stores counts/links but not crowded keys or direct-trigger ledger"
+}

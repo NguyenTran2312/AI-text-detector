@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "selection_rule": "max_arm_mean_validation_macro_f1_at_0.5_then_max_seed_metric_v1",
+  "expected_arms": ["A", "B", "C"],
+  "expected_seeds": [42, 43, 44],
+  "candidates": [
+    {"arm": "A", "seed": 42, "session": "semeval2024-abc-pilot-20261212"},
+    {"arm": "B", "seed": 42, "session": "semeval2024-abc-pilot-20261212"},
+    {"arm": "C", "seed": 42, "session": "semeval2024-abc-pilot-20261212"},
+    {"arm": "A", "seed": 43, "session": "semeval2024-abc-seed43-20261212"},
+    {"arm": "B", "seed": 43, "session": "semeval2024-abc-seed43-20261212"},
+    {"arm": "C", "seed": 43, "session": "semeval2024-abc-seed43-20261212"},
+    {"arm": "A", "seed": 44, "session": "semeval2024-abc-seed44-20261212"},
+    {"arm": "B", "seed": 44, "session": "semeval2024-abc-seed44-20261212"},
+    {"arm": "C", "seed": 44, "session": "semeval2024-abc-seed44-20261212"}
+  ]
+}

@@ -2,9 +2,48 @@
 
 Pipeline cục bộ nhận văn bản và trả điểm cho lớp Machine. Nhãn quy ước là Human = 0 và Machine = 1. Các bước chuẩn bị dữ liệu, chọn mô hình, chọn ngưỡng và đo trên tập cuối dùng chung hợp đồng dữ liệu và đường chấm điểm.
 
+## Trạng thái công khai — research/portfolio demo
+
+Web MVP chạy local, chỉ hỗ trợ phạm vi tiếng Anh đã nghiên cứu. Nhãn Human/AI là
+tín hiệu của classifier, không xác thực tác giả hoặc chứng minh gian lận. Score
+không phải xác suất AI-authorship; calibration FPR budget 5% không bảo đảm FPR
+ngoài thực tế ≤5%.
+
+| Evidence đã có | Trạng thái / kết quả |
+| --- | --- |
+| Serving artifact | B-seed44, epoch2; chọn bằng validation, giữ checkpoint/ngưỡng cũ. [Protocol](docs/LOCAL_GPU_INFERENCE.md) |
+| RAID clean external probe | 16.000 mẫu, fixed cutoff: **FPR 46,025%, AI recall 65,8375%**. Đây là public labeled split, không phải official hidden-test/leaderboard. [Báo cáo](docs/review/RAID_CLEAN_EXTERNAL_EVALUATION.md) |
+| P0 dữ liệu lượt cải thiện | Split reserve đã tạo nhưng **provisional**: crowded-fingerprint policy loại quá nhiều mẫu; thiếu canonical film mapping. Chưa training/calibration bằng split này. [Counts](docs/review/P0_DATA_PREPARATION_RESULTS.md), [policy review](docs/review/P0_CROWDED_FINGERPRINT_POLICY_REVIEW.md) |
+
+Repository công khai source, tests, protocol và báo cáo; **không kèm dataset,
+checkpoint, serving package hoặc prediction files của các lượt mới**. Model demo
+cần trusted local package tương thích. Các biểu đồ/submissions cũ đã có trong
+`outputs/` là lịch sử, không phải evidence cho pipeline hiện tại.
+
+Các script nghiên cứu được lưu ở [research/](research/README.md). Chúng là
+snapshots của local runs, có giới hạn về input artifacts và layout, không phải
+một fresh-clone one-command benchmark hoặc chứng nhận independent holdout.
+
 ## Môi trường và kiểm tra offline
 
-Suite đã được kiểm tra trên Windows x64, CPython 3.14.10 và PyTorch CPU, với các phiên bản trong [requirements-lock.txt](requirements-lock.txt). Cần có sẵn môi trường tương thích và các tệp cục bộ trước khi chạy. CUDA, replay qua phần cứng khác và render biểu đồ tùy chọn bằng Matplotlib chưa được kiểm chứng.
+CLI canonical scoring dùng CPU FP32. Các lượt thí nghiệm cục bộ còn dùng CUDA FP32 với artifact/ngưỡng đã khóa; đường GPU và cảnh báo số học phải được phân biệt với hợp đồng CPU. Cần có sẵn môi trường tương thích và các tệp cục bộ trước khi chạy. Replay qua phần cứng khác và render biểu đồ tùy chọn bằng Matplotlib chưa được chứng nhận.
+
+## Gói inference GPU cho demo local
+
+Stage1 bổ sung `package_serving.py`, `src.serving_bundle` và `src.serving.FrozenGpuDetector`.
+Artifact được chọn bằng validation, đóng gói cùng threshold cũ và manifest riêng cho
+CUDA FP32; model/tokenizer được nạp một lần. Chưa có API/web trong bước này.
+Xem [hướng dẫn local GPU inference](docs/LOCAL_GPU_INFERENCE.md) và
+[review/verification stage1](docs/review/LOCAL_GPU_INFERENCE_REVIEW.md).
+
+API local stage2 dùng nguyên package đó qua `serve_api.py`, chỉ bind
+`127.0.0.1`, một GPU worker; ở stage2 chưa có web UI. Xem
+[hướng dẫn API](docs/LOCAL_API.md) và [review API](docs/review/LOCAL_API_REVIEW.md).
+
+Web MVP stage3 chạy tại `http://127.0.0.1:8000/` bằng cùng launcher/package,
+hiển thị nổi bật nhãn Human/AI; score/ngưỡng nằm trong phần chi tiết. UI có
+cảnh báo truncation và giới hạn của detector, không hiển thị hash/ID.
+Xem [hướng dẫn web](docs/LOCAL_WEB_MVP.md) và [review web](docs/review/LOCAL_WEB_MVP_REVIEW.md).
 
 ```powershell
 $env:HF_HUB_OFFLINE = '1'
@@ -79,4 +118,11 @@ Runner ghi `registration.json` trước khi fit. Các kết quả validation dù
 | E3 | Sàng lọc seed 42 rồi đăng ký các biến thể đã chọn với seed 42, 43 và 44 ghép cặp. Báo cáo đủ seed, cùng split và công bố ngân sách tuning từng phương pháp. |
 | E5 | Đóng băng shortlist và protocol, calibration từng checkpoint, rồi đo final test độc lập. Lưu score, metrics, khoảng tin cậy và số lượng theo nhóm. Đánh giá held-out generator/domain khi metadata và số mẫu đủ. |
 
-E0–E3 và E5 chưa chạy trên dữ liệu thực. Tạo `configs/experiments/*.json` sau khi xác nhận dữ liệu, quyền sử dụng, split/count, FPR budget, weights, giới hạn compute/thời gian và quyền thực hiện. Các kết quả cũ trong `outputs/` là hồ sơ lịch sử. Pipeline không dùng chúng làm tiêu chí nghiệm thu. [Kế hoạch và nhật ký triển khai](docs/review/AI_TEXT_DETECTOR_REMEDIATION_PLAN.md)
+E0–E3 và E5 trong bảng là protocol đề xuất; không đồng nhất với các local runs
+SemEval/RAID đã thực hiện theo cấu hình riêng. Xem [domain-label ablation](docs/review/DOMAIN_LABEL_ABLATION.md),
+[serving selection](docs/LOCAL_GPU_INFERENCE.md) và các báo cáo liên kết ở đầu README
+để phân biệt capabilities, protocol và executed evidence. Các reports tham chiếu
+private local artifacts không có nghĩa các artifacts đó được phân phối cùng repo.
+Tạo `configs/experiments/*.json` sau khi chốt nguồn/rights, splits, FPR budget,
+weights và compute; không tự dùng các split P0 provisional cho training chính.
+[Kế hoạch và nhật ký triển khai](docs/review/AI_TEXT_DETECTOR_REMEDIATION_PLAN.md)

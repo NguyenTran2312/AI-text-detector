@@ -1,0 +1,8 @@
+# Only reviewed source snapshots and aggregate protocols belong in this archive.
+*
+!*/
+!.gitignore
+!*.py
+!*.md
+!snapshot_index.json
+!protocol.json

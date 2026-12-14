@@ -1,0 +1,6 @@
+# Additional packages tested against the existing CUDA environment.
+# Install after the compatible base environment. Do not reinstall CPU torch pins.
+fastapi==0.168.0
+uvicorn==0.56.0
+starlette==1.10.0
+opentelemetry-api==1.46.1

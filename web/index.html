@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Kiểm tra tín hiệu AI trong văn bản tiếng Anh bằng bộ dò chạy trên máy của bạn.">
+  <title>AI Text Detector · Kiểm tra văn bản</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Đến ô nhập văn bản</a>
+  <header class="site-header shell">
+    <a class="brand" href="/" aria-label="AI Text Detector, trang chủ"><span class="brand-mark" aria-hidden="true">✧</span><span>AI Text Detector</span></a>
+    <a class="help-link" href="#limitations">Hiểu kết quả</a>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="page-title">
+      <span class="intro-label">ĐƠN GIẢN · RIÊNG TƯ · CHẠY LOCAL</span>
+      <h1 id="page-title">Văn bản này có tín hiệu AI?</h1>
+      <p>Dán văn bản tiếng Anh để kiểm tra và xem kết quả từ bộ dò.</p>
+    </section>
+
+    <section id="workspace" class="editor surface" aria-labelledby="input-title">
+      <div class="section-heading"><div><h2 id="input-title">Văn bản của bạn</h2><p>Nội dung được giữ nguyên khi phân tích.</p></div><span class="language-tag"><span aria-hidden="true">EN</span> Tiếng Anh</span></div>
+      <form id="analyze-form" novalidate>
+        <label class="sr-only" for="input-text">Nhập văn bản tiếng Anh</label>
+        <textarea id="input-text" name="text" rows="7" placeholder="Dán văn bản tiếng Anh của bạn vào đây…" autocomplete="off" spellcheck="false" aria-describedby="input-help char-count input-error"></textarea>
+        <div class="editor-meta"><span id="input-help">Văn bản dài có thể chỉ được kiểm tra một phần.</span><span id="char-count">0 / 20.000 ký tự</span></div>
+        <p id="input-error" class="error-text" role="alert" hidden></p>
+        <div class="editor-actions"><span class="privacy-note"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Không lưu lịch sử văn bản</span><div class="action-buttons"><button type="button" id="clear-button" class="button button-quiet" disabled>Xóa nội dung</button><button type="submit" id="analyze-button" class="button button-primary" disabled>Kiểm tra văn bản</button></div></div>
+      </form>
+    </section>
+
+    <section class="results surface" aria-labelledby="results-title">
+      <div class="section-heading result-heading"><span class="section-icon" aria-hidden="true">✧</span><div><h2 id="results-title" tabindex="-1">Kết quả kiểm tra</h2><p id="analysis-status" role="status" aria-live="polite">Đang kết nối bộ dò…</p></div></div>
+      <div id="empty-result" class="empty-result inner-card"><span class="empty-spark" aria-hidden="true">✧</span><h3>Kết quả sẽ xuất hiện ở đây</h3><p>Thêm văn bản ở trên rồi chọn <strong>Kiểm tra văn bản</strong>.</p></div>
+
+      <div id="result-content" hidden>
+        <div id="truncation-alert" class="truncation-alert" role="status" hidden><span aria-hidden="true">!</span><div><strong>Chỉ phần đầu văn bản được kiểm tra</strong><p id="truncation-detail"></p></div></div>
+        <div class="result-board inner-card">
+          <div class="classification-card" aria-labelledby="decision-label">
+            <span class="classification-caption">Nhãn dự đoán của bộ dò</span>
+            <strong id="decision-label" class="classification-label">—</strong>
+            <span class="classification-note">Không phải kết luận về tác giả</span>
+          </div>
+          <div class="result-summary">
+            <div class="summary-row"><span><i class="summary-dot dot-mint" aria-hidden="true"></i>Phạm vi đọc</span><strong id="scope-value">—</strong></div>
+            <div class="summary-row"><span><i class="summary-dot dot-lilac" aria-hidden="true"></i>Đã xử lý</span><strong id="processed-value">—</strong></div>
+            <details class="trace-details"><summary>Xem score &amp; ngưỡng phân loại</summary><p>Score 0–1 là điểm cho lớp AI, không phải xác suất hay tỷ lệ nội dung do AI viết. Chỉ khi score đạt hoặc vượt ngưỡng đã khóa, bộ dò mới trả nhãn AI.</p><dl><dt>Score gốc</dt><dd id="full-score-detail" class="mono"></dd><dt>Ngưỡng phân loại (đã khóa)</dt><dd id="threshold-value" class="mono"></dd><dt>Tokens đã đọc / đầu vào</dt><dd id="token-detail"></dd></dl></details>
+          </div>
+        </div>
+        <div class="result-interpretation"><p id="decision-detail"></p><p class="score-caution">Bộ dò có thể báo nhầm. Không dùng riêng kết quả này để kết luận gian lận.</p></div>
+        <details class="text-preview inner-card"><summary><span class="preview-icon" aria-hidden="true">≡</span>Xem lại văn bản đã gửi<span id="submitted-count" class="preview-count"></span></summary><p class="preview-note">Bản xem lại không đánh dấu AI/Human theo từng câu. Nếu có cảnh báo cắt ngắn, chỉ phần đầu đã được phân tích.</p><pre id="submitted-preview"></pre></details>
+      </div>
+    </section>
+
+    <div class="connection-bar" aria-label="Trạng thái kết nối"><div><span id="connection-dot" class="connection-dot" aria-hidden="true"></span><span id="connection-state" role="status">Đang kết nối</span><span id="connection-description">Xử lý trên máy của bạn</span></div><button id="reconnect-button" class="text-button" type="button">Kiểm tra kết nối</button></div>
+    <details id="limitations" class="limitations surface"><summary>Những điều cần biết về kết quả</summary><div class="limit-items"><article><h3>Có thể báo nhầm</h3><p>Người viết vẫn có thể bị bộ dò xếp vào lớp AI. Không dùng kết quả này làm bằng chứng duy nhất để kết luận gian lận.</p></article><article><h3>Chỉ hỗ trợ tiếng Anh</h3><p>Demo dựa trên SemEval 2024, chưa tự kiểm tra ngôn ngữ. Văn bản ngắn, bản dịch, nội dung biên tập hoặc trộn human–AI có thể làm kết quả kém tin cậy.</p></article><article><h3>Không phân tích từng câu</h3><p>Model cho một score cho phần văn bản được đọc, không xác định câu nào do AI viết và không có lớp Mix. Ngân sách FPR 5% trên calibration không bảo đảm mức báo nhầm thực tế ≤5%.</p></article></div></details>
+  </main>
+  <footer class="shell site-footer"><span>AI Text Detector</span><span>Demo nghiên cứu · Không thay thế đánh giá của con người</span></footer>
+  <noscript><p class="shell error-text">Cần bật JavaScript để kiểm tra văn bản.</p></noscript>
+</body>
+</html>

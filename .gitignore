@@ -3,3 +3,12 @@
 __pycache__/
 *.py[cod]
 outputs/runs/
+.venv-*/
+.env
+.env.*
+!.env.example
+wheelhouse/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
