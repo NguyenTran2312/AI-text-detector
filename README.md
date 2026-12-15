@@ -1,128 +1,237 @@
 # AI Text Detector
 
-Pipeline cục bộ nhận văn bản và trả điểm cho lớp Machine. Nhãn quy ước là Human = 0 và Machine = 1. Các bước chuẩn bị dữ liệu, chọn mô hình, chọn ngưỡng và đo trên tập cuối dùng chung hợp đồng dữ liệu và đường chấm điểm.
+**Dự án NLP nghiên cứu và portfolio: phân loại văn bản tiếng Anh thành Human hoặc AI, với pipeline thí nghiệm và web demo chạy local.**
 
-## Trạng thái công khai — research/portfolio demo
+Dự án sử dụng dữ liệu SemEval 2024 Task 8, so sánh baseline truyền thống với RoBERTa/LoRA và nghiên cứu ảnh hưởng của domain–label imbalance. Pipeline tách riêng huấn luyện, chọn checkpoint, chọn threshold và đánh giá cuối; kết quả được gắn với dữ liệu, config và model tương ứng.
 
-Web MVP chạy local, chỉ hỗ trợ phạm vi tiếng Anh đã nghiên cứu. Nhãn Human/AI là
-tín hiệu của classifier, không xác thực tác giả hoặc chứng minh gian lận. Score
-không phải xác suất AI-authorship; calibration FPR budget 5% không bảo đảm FPR
-ngoài thực tế ≤5%.
+> Đây là research demo. Nhãn Human/AI là dự đoán của classifier, không xác thực tác giả hoặc chứng minh gian lận. Score không phải xác suất hay tỷ lệ nội dung do AI viết. Đánh giá ngoài hiện cho thấy model còn hạn chế lớn về generalization.
 
-| Evidence đã có | Trạng thái / kết quả |
+## Có gì trong dự án?
+
+| Thành phần | Chức năng hiện có |
 | --- | --- |
-| Serving artifact | B-seed44, epoch2; chọn bằng validation, giữ checkpoint/ngưỡng cũ. [Protocol](docs/LOCAL_GPU_INFERENCE.md) |
-| RAID clean external probe | 16.000 mẫu, fixed cutoff: **FPR 46,025%, AI recall 65,8375%**. Đây là public labeled split, không phải official hidden-test/leaderboard. [Báo cáo](docs/review/RAID_CLEAN_EXTERNAL_EVALUATION.md) |
-| P0 dữ liệu lượt cải thiện | Split reserve đã tạo nhưng **provisional**: crowded-fingerprint policy loại quá nhiều mẫu; thiếu canonical film mapping. Chưa training/calibration bằng split này. [Counts](docs/review/P0_DATA_PREPARATION_RESULTS.md), [policy review](docs/review/P0_CROWDED_FINGERPRINT_POLICY_REVIEW.md) |
+| Data pipeline | Kiểm tra JSONL, gom nhóm tài liệu/prompt, kiểm tra exact/near duplicates theo heuristic, chuẩn bị splits và lưu manifest. |
+| Baselines | Majority, length-only, word/character TF-IDF + Logistic Regression, frozen encoder features + Logistic Regression. |
+| Encoder classifier | RoBERTa với LoRA hoặc frozen encoder; checkpoint selection trên validation, resume và kiểm tra lineage. |
+| Experiments | Đăng ký cấu hình/seeds, so sánh trên cùng splits; hỗ trợ loss weighting theo label × domain. |
+| Evaluation | Threshold chọn trên calibration; confusion matrix, FPR, recall, precision, F1, ROC-AUC, average precision và subgroup metrics. |
+| Local demo | FastAPI + HTML/CSS/JavaScript, dùng GPU package đã khóa checkpoint và threshold. |
 
-Repository công khai source, tests, protocol và báo cáo; **không kèm dataset,
-checkpoint, serving package hoặc prediction files của các lượt mới**. Model demo
-cần trusted local package tương thích. Các biểu đồ/submissions cũ đã có trong
-`outputs/` là lịch sử, không phải evidence cho pipeline hiện tại.
+Code còn có GRL/domain head, nhưng **trainer DANN chưa được hỗ trợ**: `use_dann=true` bị từ chối. Không xem các thành phần này là phương pháp adaptation đã được kiểm chứng.
 
-Các script nghiên cứu được lưu ở [research/](research/README.md). Chúng là
-snapshots của local runs, có giới hạn về input artifacts và layout, không phải
-một fresh-clone one-command benchmark hoặc chứng nhận independent holdout.
+## Trạng thái và kết quả đã ghi nhận
 
-## Môi trường và kiểm tra offline
+| Hạng mục | Kết quả / phạm vi |
+| --- | --- |
+| Artifact cho demo | **B-seed44, epoch 2**, chọn bằng validation từ A/B/C với seeds 42/43/44. |
+| Validation của artifact được chọn | Macro-F1 tại cutoff 0.5: **0.917507**. Đây là chỉ số dùng để lựa chọn, không phải blind-test performance. |
+| Threshold đang dùng | **0.969521701335907**, giữ nguyên từ calibration với empirical FPR budget 5%. |
+| RAID clean external probe | **16.000 mẫu**: 8.000 Human + 8.000 AI, 8 domains và 11 AI generators; checkpoint và threshold cố định. |
+| Dữ liệu cải thiện P0 | Split đã tạo nhưng **provisional**: policy crowded fingerprints loại quá nhiều mẫu, cần sửa trước khi dùng làm benchmark chính. Chưa training/calibration với split này. |
 
-CLI canonical scoring dùng CPU FP32. Các lượt thí nghiệm cục bộ còn dùng CUDA FP32 với artifact/ngưỡng đã khóa; đường GPU và cảnh báo số học phải được phân biệt với hợp đồng CPU. Cần có sẵn môi trường tương thích và các tệp cục bộ trước khi chạy. Replay qua phần cứng khác và render biểu đồ tùy chọn bằng Matplotlib chưa được chứng nhận.
+Kết quả RAID tại threshold cố định:
 
-## Gói inference GPU cho demo local
+| Metric | Giá trị |
+| --- | ---: |
+| FPR trên Human | **46.025%** — 3.682 / 8.000 mẫu Human bị dự đoán AI |
+| Recall AI | **65.8375%** — 5.267 / 8.000 mẫu AI được nhận diện |
+| Precision AI | 58.8557% |
+| Accuracy | 59.9063% |
+| Macro-F1 | 59.7647% |
+| ROC-AUC | 0.687244 |
 
-Stage1 bổ sung `package_serving.py`, `src.serving_bundle` và `src.serving.FrozenGpuDetector`.
-Artifact được chọn bằng validation, đóng gói cùng threshold cũ và manifest riêng cho
-CUDA FP32; model/tokenizer được nạp một lần. Chưa có API/web trong bước này.
-Xem [hướng dẫn local GPU inference](docs/LOCAL_GPU_INFERENCE.md) và
-[review/verification stage1](docs/review/LOCAL_GPU_INFERENCE_REVIEW.md).
+RAID probe lấy từ phần **public có nhãn `train_none.csv`**, dùng làm external evaluation cho detector này; không phải official hidden-test score hay thứ hạng cuộc thi. Kiểm tra overlap đã được thực hiện nhưng không chứng minh loại bỏ mọi semantic duplicate hoặc contamination. Không dùng RAID để refit threshold trong lượt này.
 
-API local stage2 dùng nguyên package đó qua `serve_api.py`, chỉ bind
-`127.0.0.1`, một GPU worker; ở stage2 chưa có web UI. Xem
-[hướng dẫn API](docs/LOCAL_API.md) và [review API](docs/review/LOCAL_API_REVIEW.md).
+Các số trên trích từ [báo cáo RAID](docs/review/RAID_CLEAN_EXTERNAL_EVALUATION.md) và [protocol chọn serving artifact](docs/LOCAL_GPU_INFERENCE.md), không phải kết quả vừa chạy lại khi cập nhật README. Local artifacts gốc không được phân phối cùng repository. Các plots/submissions cũ trong `outputs/` là lịch sử, không dùng để chứng minh performance của pipeline hiện tại.
 
-Web MVP stage3 chạy tại `http://127.0.0.1:8000/` bằng cùng launcher/package,
-hiển thị nổi bật nhãn Human/AI; score/ngưỡng nằm trong phần chi tiết. UI có
-cảnh báo truncation và giới hạn của detector, không hiển thị hash/ID.
-Xem [hướng dẫn web](docs/LOCAL_WEB_MVP.md) và [review web](docs/review/LOCAL_WEB_MVP_REVIEW.md).
+## Chạy web demo trên máy hiện tại
+
+### Điều kiện cần
+
+- Môi trường Python có **PyTorch CUDA**, Transformers, PEFT và API dependencies tương thích với package.
+- Trusted local serving package chứa model, tokenizer, threshold và manifest. Repository **không kèm weights hoặc package**.
+- Chạy từ thư mục repository có `serve_api.py`. Web và API dùng cùng origin; không cần Node hay frontend build để chạy app.
+
+Với layout hiện tại trên Windows, mở PowerShell:
 
 ```powershell
+Set-Location 'C:\Users\ADMIN\Documents\ChatGPT\AI Text Detector\AI-text-detector'
+$python = '..\.venv-cuda\Scripts\python.exe'
+$package = '.\outputs\runs\local-gpu-inference-stage1-20261213\package'
+
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 $env:HF_HUB_DISABLE_TELEMETRY = '1'
-& .venv/Scripts/python.exe -B -m unittest discover -s tests -v
+& $python -B serve_api.py --package $package --port 8000
 ```
 
-Suite dùng dữ liệu tổng hợp, tokenizer và mô hình nhỏ cục bộ. Nó kiểm tra lưu/đọc lại mô hình và checkpoint, ranh giới giữa các tập, tính nhất quán của bundle và tái tính báo cáo. Bản khóa ghi phiên bản gói đã kiểm tra. Khi cần tạo môi trường mới offline, dùng CPython 3.14.10 x64 và đặt sẵn toàn bộ wheel tương thích, gồm PyTorch CPU, trong thư mục `wheelhouse`. Lệnh dưới đây giả định `python.exe` trỏ tới interpreter đó.
+Đợi `Application startup complete`, mở **http://127.0.0.1:8000/**. Dừng bằng `Ctrl+C`. Khi chuyển máy, thay đường dẫn repository, Python và package bằng đường dẫn thực tế.
 
-```powershell
-& python.exe -m venv .venv
-& .venv/Scripts/python.exe -m pip --disable-pip-version-check install --no-index --find-links .\wheelhouse --only-binary=:all: -r requirements-lock.txt
-```
+**Fresh clone chưa đủ để chạy demo.** Cần cung cấp package và môi trường tương thích; không tự tải model khi startup. Package kiểm tra phiên bản dependencies và inference code, nên thay đổi chúng có thể khiến startup bị từ chối. Không sửa manifest để bỏ qua kiểm tra.
 
-## Thẻ dữ liệu
+### Sử dụng và đọc kết quả
 
-- Mỗi dòng JSONL dùng `id` duy nhất và `text` khác rỗng. Các tập `train`, `validation`, `calibration` và `final_test` có `label` bằng 0 hoặc 1. Dữ liệu `predict` phải bỏ nhãn hoặc đặt `label: null`. Vai trò `adaptation` có thể chứa văn bản không nhãn.
-- Giữ ID tài liệu hoặc prompt gốc qua `group_id`, `document_id` hoặc `prompt_id`. Dùng `group_namespace` để phân biệt các hệ ID. Có thể ghi `source`, `generator`, `license`, `version` để truy xuất nguồn và báo cáo theo nhóm. Bộ chấm điểm chỉ đọc văn bản.
-- `prepare` lập manifest cho nguồn, hash, số dòng mỗi tập và các dòng cách ly. Bước này gộp nhóm liên quan bằng ID và so khớp văn bản chính xác hoặc gần trùng theo heuristic. Với `final_test` cung cấp riêng, pipeline giữ thành viên và thứ tự, loại phần dữ liệu phát triển bị chồng lấn, và báo lỗi nếu có dòng final test không hợp lệ. Việc không phát hiện trùng lặp chưa đủ để xác nhận các tập độc lập.
-- Lượt chạy thực cần xác nhận quyền sử dụng, nguồn và phiên bản dữ liệu, tài liệu/nhóm gốc, số mẫu theo lớp và nhóm của từng tập, và tính độc lập của final test. Chỉ báo exploratory nếu không xác nhận được holdout độc lập. Calibration cần có cả hai lớp.
+1. Nhập văn bản **tiếng Anh**, tối đa 20.000 ký tự Unicode, rồi chọn **Kiểm tra văn bản**.
+2. Kết quả chính là **Human** hoặc **AI**. Score và threshold nằm trong phần chi tiết, đóng mặc định; UI không hiển thị hash hoặc ID.
+3. Kiểm tra cảnh báo truncation: model đọc tối đa **256 tokens gồm special tokens**. Văn bản dài hơn chỉ được chấm phần đầu; hệ thống không tự chia đoạn.
 
-## Năm lệnh
+Với rule hiện tại, `score >= threshold` trả AI; thấp hơn trả Human. Ví dụ score `0.821` với threshold khoảng `0.970` vẫn trả **Human**. Điều này không chứng minh văn bản do người viết.
 
-Tạo file cấu hình JSON với `paths` theo vai trò hoặc với nguồn gộp `development`, kèm `split_ids` rõ ràng hoặc `development_ratios` cho ba tập phát triển. Khai báo `calibration_fpr_budget` trong khoảng `[0, 1)`. Các đường dẫn tương đối trong config tính từ thư mục của file đó. Các ví dụ dùng một config đã khai báo `output_root` là `runs` và `run_id` là `example`, đặt ở thư mục hiện tại.
+Demo không phân loại từng câu, không highlight AI/Human theo đoạn và không có lớp Mix. Ứng dụng không lưu lịch sử văn bản, không ghi request body/prediction vào file và không gọi dịch vụ inference bên ngoài. Nội dung vẫn tồn tại trong bộ nhớ của request/trang khi xử lý.
 
-```powershell
-& .venv/Scripts/python.exe -B cli.py prepare --config config.json --output prepared
-& .venv/Scripts/python.exe -B cli.py train --config config.json --prepared prepared --tokenizer assets/tokenizer --backbone-config assets/config.json --initial-weights assets/encoder.pt
-& .venv/Scripts/python.exe -B cli.py calibrate --bundle runs/example/model --prepared prepared --output calibrated
-& .venv/Scripts/python.exe -B cli.py evaluate --bundle calibrated --prepared prepared --output evaluation-events
-& .venv/Scripts/python.exe -B cli.py predict --bundle calibrated --input new-input.jsonl --output predictions
-```
+### API local
 
-`train` đối chiếu dữ liệu train và validation với hash của từng split đã chuẩn bị, kiểm tra hai tập không trùng ID và nhóm, và yêu cầu `split_ids` hoặc `development_ratios` khớp với lần `prepare`. Có thể bỏ `paths` khỏi cấu hình train. Nếu khai báo, toàn bộ đường dẫn phải khớp manifest. Seed huấn luyện độc lập với seed phân bổ đã ghi trong manifest.
-
-`train` dùng tokenizer Transformers nhanh có thể lưu cục bộ, pad token và padding bên phải, kiến trúc JSON có `model_type` và raw state dict của encoder khớp kiến trúc. Dùng `--allow-random-init` thay `--initial-weights` cho thử nghiệm tổng hợp. Khi dừng ở ranh giới epoch trước lúc xuất bundle, dùng `--resume-from <run>/last.pt` thay cờ khởi tạo và giữ nguyên cấu hình, dữ liệu, tokenizer, mã và môi trường của lượt chạy đó.
-
-`calibrate` đọc tập calibration, chọn ngưỡng cho recall cao nhất trong giới hạn FPR thực nghiệm rồi đóng băng ngưỡng. Nếu không có recall dương trong ngân sách, rule `reject_all` trả Human cho mọi score. `evaluate` áp dụng rule lên final test và ghi sự kiện kiểm toán theo UUID. `predict` dùng cùng rule với `--input` hoặc một shard `predict` đã chuẩn bị qua `--prepared`. Các thư mục artifact mới báo lỗi khi trùng đích. Giữ thư mục đánh giá chung để ghi lịch sử đánh giá lặp lại trên cùng tập cuối. `final_cohort_sha256` nhận diện tập qua ID, văn bản và nhãn, độc lập với thứ tự và nhóm suy ra. `final_test_sha256` giữ định danh split chính xác của protocol. Sự kiện cũ thiếu văn bản được đối chiếu theo hash split chính xác.
-
-## Kiểm chứng kết quả theo bước
-
-| Bước | Bằng chứng đã lưu và cách kiểm tra |
+| Endpoint | Mục đích |
 | --- | --- |
-| Train encoder | Run giữ `run_manifest.json`, checkpoint tốt nhất, `last.pt` và thư mục `model/`. `src.pipeline.verify_training_completion(run_dir)` kiểm tra chúng cùng hash của manifest và các checkpoint. Chỉ có `last.pt` thì có thể đủ điều kiện resume, chưa có bằng chứng đã xuất bundle. |
-| Calibrate | `calibrated/manifest.json` có `calibration_completion` gắn với manifest của model cha và split calibration. `src.inference.load_bundle(path)` kiểm tra thành viên và ngưỡng đã ràng buộc với model, protocol và split. Bundle cũ thiếu mục completion vẫn có thể chấm điểm nếu qua kiểm tra tương thích. |
-| Evaluate | `evaluation-events/<uuid>/evaluation.json` lưu hash của bundle đã calibration, manifest dữ liệu và split cuối cùng, rule, score, nhãn, nhóm và báo cáo T5. `src.error_analysis.verify_evaluation_completion(path)` kiểm tra bằng chứng và tái tạo `MetricReport` từ file. Để đối chiếu nguồn, so các hash cha đã ghi với artifact và manifest gốc. |
-| Predict | `predictions/predictions.json` lưu score và quyết định theo thứ tự ID, không kèm nhãn. |
-
-Sự kiện đánh giá ghi provenance từ manifest và `report_status: exploratory` với lý do `independent_holdout_unverified`. Thông tin nguồn đầy đủ trong manifest chỉ xác nhận mức độ ghi nhận provenance.
-
-Báo cáo dùng ngưỡng đã đóng băng cho confusion matrix, macro-F1, FPR và TPR. ROC-AUC, average precision và `fpr_at_95_tpr` là các chỉ số mô tả xếp hạng. `fpr_at_95_tpr` chỉ dùng điểm ROC quan sát được có TPR ít nhất 95%. Khoảng tin cậy và chỉ số thiếu điều kiện có lý do trong `undefined_reasons`. CLI dùng mặc định thận trọng với ID nhóm suy ra và ghi lý do nếu thiếu bằng chứng để tính khoảng tin cậy. Sau khi xác minh nhóm gốc độc lập, API `evaluate_scores(..., groups_trustworthy=True)` dùng bootstrap với seed cố định khi đủ số nhóm. FPR đo được trên một tập hữu hạn không bảo đảm FPR khi triển khai.
-
-## Thẻ mô hình và thực nghiệm đã đăng ký
-
-- Các phương pháp hiện có gồm majority và length-only để chẩn đoán, word/char TF-IDF + logistic regression, RoBERTa-base frozen CLS + logistic regression, và encoder classifier source-only với `training_mode` là `lora` hoặc `frozen`. TF-IDF học từ train, dùng tối đa 10.000 đặc trưng, word 1–2 gram và char 3–5 gram, không lọc stopword mặc định.
-- Dùng bundle và checkpoint cục bộ đáng tin cậy. Hash weights nhận diện các byte đã dùng. Nguồn gốc weights, quyền sử dụng, hiệu năng trên dữ liệu thực và khả năng tổng quát hóa sang domain/generator khác cần bằng chứng riêng.
-- `use_dann=true` bị từ chối. Có các thành phần GRL và domain head trong mô hình, còn E4 cần trainer adaptation đã kiểm chứng và pool mục tiêu độc lập.
+| `GET /` | Giao diện web. |
+| `GET /healthz` | Kiểm tra HTTP process còn hoạt động. |
+| `GET /readyz` | Kiểm tra model/package sẵn sàng và trạng thái bận. |
+| `POST /v1/predict` | Nhận JSON chỉ có `text`; trả score, nhãn, threshold và thông tin truncation. |
+| `GET /openapi.json` | API schema; không bật `/docs` hoặc `/redoc`. |
 
 ```powershell
-& .venv/Scripts/python.exe -B ablation.py --prepared prepared word-seed42.json frozen-seed42.json lora-seed42.json
+$payload = @{ text = 'An English passage to analyze.' } | ConvertTo-Json
+Invoke-RestMethod 'http://127.0.0.1:8000/v1/predict' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($payload))
 ```
 
-Ví dụ runner giả định ba config thật có cùng split plan đã chuẩn bị, `output_root`, FPR budget và seed 42. Mỗi phương pháp, biến thể và seed có `run_id` riêng. `baseline_kind` nhận `majority`, `length`, `tfidf_word`, `tfidf_char` hoặc `frozen_features_lr`. Bỏ trường này cho classifier encoder. Dùng `baseline_c` cho logistic regression. Các ứng viên encoder đăng ký cùng RoBERTa-base, revision, `max_len`, tokenizer, JSON kiến trúc và weights cục bộ qua `tokenizer_path`, `backbone_config_path`, `initial_weights_path`.
+Server chỉ bind `127.0.0.1`, một worker và một inference đang chạy; request prediction khác khi GPU bận nhận 503, không xếp hàng inference. Không mở launcher hiện tại ra LAN/Internet. Xem [API contract](docs/LOCAL_API.md) và [web MVP](docs/LOCAL_WEB_MVP.md).
 
-Runner ghi `registration.json` trước khi fit. Các kết quả validation dùng macro-F1 tại cutoff 0.5. Mỗi biến thể phải có cùng bộ seed. Trong từng phương pháp, biến thể thắng theo trung bình các seed, hòa chọn hash biến thể nhỏ nhất, giữ lại mọi seed của biến thể thắng. Runner xuất bundle độc lập trong `shortlist/`. Chạy riêng `calibrate` và `evaluate` cho từng bundle cần đo.
+## Pipeline nghiên cứu
 
-| Thực nghiệm | Điều kiện và giao thức |
+```text
+JSONL + config → prepare → train → calibrate → evaluate
+                            │          └────→ predict
+                            └→ model bundle + frozen threshold → GPU package → API + web
+```
+
+Đóng gói GPU không huấn luyện hoặc chọn lại threshold.
+
+| Tập dữ liệu | Vai trò |
 | --- | --- |
-| E0 và E1 | Chạy majority/length diagnostics và word/char TF-IDF + LR sau khi chốt dữ liệu. Sàng lọc `C ∈ {0.1, 1, 10}` chỉ trên validation. |
-| E2 | So sánh frozen CLS + LR và LoRA classifier với cùng encoder. Frozen CLS dùng grid C của E1. LoRA dùng rank 8, alpha 16, dropout 0.1, head dropout 0.3, `max_len=256`, learning rate 1e-5 hoặc 2e-5, tối đa 3 epoch và patience 1. Chốt batch và ngân sách phần cứng trước khi chạy. |
-| E3 | Sàng lọc seed 42 rồi đăng ký các biến thể đã chọn với seed 42, 43 và 44 ghép cặp. Báo cáo đủ seed, cùng split và công bố ngân sách tuning từng phương pháp. |
-| E5 | Đóng băng shortlist và protocol, calibration từng checkpoint, rồi đo final test độc lập. Lưu score, metrics, khoảng tin cậy và số lượng theo nhóm. Đánh giá held-out generator/domain khi metadata và số mẫu đủ. |
+| `train` | Fit model, TF-IDF vocabulary và loss weights. |
+| `validation` | Chọn cấu hình và checkpoint, không chọn threshold vận hành. |
+| `calibration` | Chọn threshold cho từng model đã khóa, theo empirical FPR budget. |
+| `final_test` | Đánh giá cấu hình/checkpoint/threshold đã khóa; không dùng để điều chỉnh. |
 
-E0–E3 và E5 trong bảng là protocol đề xuất; không đồng nhất với các local runs
-SemEval/RAID đã thực hiện theo cấu hình riêng. Xem [domain-label ablation](docs/review/DOMAIN_LABEL_ABLATION.md),
-[serving selection](docs/LOCAL_GPU_INFERENCE.md) và các báo cáo liên kết ở đầu README
-để phân biệt capabilities, protocol và executed evidence. Các reports tham chiếu
-private local artifacts không có nghĩa các artifacts đó được phân phối cùng repo.
-Tạo `configs/experiments/*.json` sau khi chốt nguồn/rights, splits, FPR budget,
-weights và compute; không tự dùng các split P0 provisional cho training chính.
-[Kế hoạch và nhật ký triển khai](docs/review/AI_TEXT_DETECTOR_REMEDIATION_PLAN.md)
+**FPR budget 5%** là giới hạn tỷ lệ Human bị báo AI trên calibration khi chọn threshold. Đây không phải probability calibration và không bảo đảm FPR trên test hoặc dữ liệu mới ≤5%.
+
+### Dữ liệu và cấu hình
+
+Mỗi dòng JSONL có `id` duy nhất, `text` không rỗng và `label` là `0` (Human) hoặc `1` (Machine/AI). Input `predict` bỏ nhãn hoặc đặt `null`. Duy trì `group_id`, `document_id` hoặc `prompt_id` gốc để giữ các mẫu liên quan trong cùng nhóm; thêm `group_namespace` nếu có nhiều hệ ID. Metadata như `source`, `generator`, `license`, `version` phục vụ provenance và subgroup analysis, không làm input classifier.
+
+Ví dụ **minh họa cho một lượt nghiên cứu mới**, không phải config của artifact demo. Lưu thành `config.json` ở repo root sau khi chuẩn bị dữ liệu có quyền sử dụng:
+
+```json
+{
+  "paths": {
+    "development": "data/development.jsonl",
+    "final_test": "data/final_test.jsonl"
+  },
+  "development_ratios": {
+    "train": 0.8,
+    "validation": 0.1,
+    "calibration": 0.1
+  },
+  "seed": 42,
+  "backbone": "roberta-base",
+  "training_mode": "lora",
+  "precision": "fp32",
+  "calibration_fpr_budget": 0.05,
+  "output_root": "outputs/runs",
+  "run_id": "example"
+}
+```
+
+Đường dẫn trong config tính từ thư mục chứa config. Có thể dùng `split_ids` thay ratios để giữ assignment đã đăng ký; seed huấn luyện tách khỏi assignment đã lưu. Không dùng ví dụ này để chia lại dữ liệu của thí nghiệm đã chốt.
+
+`prepare` ghi manifest, gom nhóm liên quan, kiểm tra trùng lặp và quarantine. Nếu cấp `final_test` riêng, pipeline giữ thành viên/thứ tự tập này và loại development overlap. Near-duplicate screening là heuristic; không phát hiện trùng không đồng nghĩa đã chứng minh độc lập.
+
+### Năm lệnh chính
+
+Chỉ chạy khi đã có config, dữ liệu và trusted local encoder assets. `$python` là interpreter tương thích đã chọn. Output mới phải chưa tồn tại, trừ thư mục audit evaluation dùng để lưu các sự kiện riêng.
+
+```powershell
+& $python -B cli.py prepare --config config.json --output prepared
+& $python -B cli.py train --config config.json --prepared prepared --tokenizer assets/tokenizer --backbone-config assets/config.json --initial-weights assets/encoder.pt
+& $python -B cli.py calibrate --bundle outputs/runs/example/model --prepared prepared --output calibrated
+& $python -B cli.py evaluate --bundle calibrated --prepared prepared --output evaluation-events
+& $python -B cli.py predict --bundle calibrated --input new-input.jsonl --output predictions
+```
+
+Encoder assets gồm fast tokenizer có thể lưu lại, JSON kiến trúc khớp và raw encoder state dict. `--allow-random-init` dành cho kiểm tra tổng hợp, không thay thế pretrained weights trong so sánh performance. `--resume-from <run>/last.pt` tiếp tục lượt chưa xuất model bundle, với config/data/tokenizer/code/environment phù hợp.
+
+CLI scoring canonical dùng **CPU FP32**; demo dùng package riêng khai báo **CUDA FP32**. Không mặc định scores bằng nhau tuyệt đối giữa thiết bị hoặc batch contexts. Không thay threshold để bù khác biệt số học sau khi nhìn test.
+
+### Baselines và so sánh công bằng
+
+`ablation.py` nhận các config thật, đăng ký trước khi fit và shortlist bằng trung bình validation macro-F1@0.5 trên cùng bộ seeds. `baseline_kind` hỗ trợ `majority`, `length`, `tfidf_word`, `tfidf_char`, `frozen_features_lr`; bỏ trường này để chạy encoder classifier.
+
+```powershell
+& $python -B ablation.py --prepared prepared word-seed42.json frozen-seed42.json lora-seed42.json
+```
+
+Mỗi config cần `run_id` riêng, cùng split plan, `output_root`, FPR budget và bộ seeds. Config encoder cần khai báo local tokenizer/config/weights. Sau shortlist, calibration và final evaluation là các bước riêng.
+
+Trainer hỗ trợ ba `loss_weighting` policies: `natural`, `domain_label_independent`, `domain_label_balanced`. Chúng đổi trọng số loss **chỉ từ train**, không resample và không đổi validation/calibration. Weighted policies yêu cầu mỗi train domain có cả hai labels. Công thức, kiểm tra marginals và ledger nằm trong [domain-label ablation](docs/review/DOMAIN_LABEL_ABLATION.md).
+
+Experiments đề xuất trong audit/kế hoạch không đồng nghĩa đã chạy. Chỉ công bố metrics khi xác minh được dữ liệu, protocol, code, config và checkpoint gốc; không suy ra kết quả từ việc một tính năng đã có trong source.
+
+## Tests và tái lập
+
+Với môi trường đã có đủ dependencies, chạy từ repo root:
+
+```powershell
+$python = '..\.venv-cuda\Scripts\python.exe'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_HUB_DISABLE_TELEMETRY = '1'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+& $python -B -m unittest discover -s tests -v
+node --test tests/web_client.test.mjs
+```
+
+Tests dùng synthetic data, tiny local models và fake backends để kiểm tra contracts, split boundaries, checkpoint save/restore, calibration, metrics, HTTP lifecycle và UI logic. **Tests pass chứng minh các hành vi được kiểm tra, không chứng minh model có performance tốt.** Node chỉ cần cho JavaScript tests.
+
+- [`requirements.txt`](requirements.txt): core dependencies với lower bounds, không phải môi trường đã khóa.
+- [`requirements-lock.txt`](requirements-lock.txt): snapshot môi trường **CPU Windows/CPython 3.14.10** đã kiểm tra; không dùng để ghi đè môi trường CUDA của demo.
+- [`requirements-api.txt`](requirements-api.txt): API dependencies bổ sung cho base environment tương thích; không phải standalone environment lock. Xem [hướng dẫn môi trường API](docs/LOCAL_API.md).
+
+Repository không tự thiết lập GPU environment, tải dataset/model hoặc cung cấp `wheelhouse`. Muốn replay performance cần bổ sung inputs có quyền sử dụng và phiên bản môi trường phù hợp.
+
+Training lưu config/manifest, checkpoint tốt nhất và trạng thái resume; calibration gắn threshold với model và split; evaluation lưu scores, rule, metrics và lineage. Có thể kiểm tra bằng `src.pipeline.verify_training_completion`, `src.inference.load_bundle` và `src.error_analysis.verify_evaluation_completion`. Hash xác nhận tính nhất quán của artifact, không xác thực độ tin cậy của nguồn weights hoặc tính độc lập của holdout. Chỉ nạp model/bundle từ nguồn tin cậy.
+
+## Cấu trúc repository
+
+```text
+configs/             Config schema và khai báo serving candidates
+src/                 Data, model, training, baselines, evaluation, serving, API
+tests/               Python regression tests và JavaScript client tests
+web/                 Giao diện local, không frontend framework/build step
+docs/                Hướng dẫn inference/API/web
+docs/review/         Audit, kế hoạch, reviews và báo cáo thí nghiệm
+research/            Script/protocol snapshots của RAID và P0
+cli.py               prepare / train / calibrate / evaluate / predict
+ablation.py          Đăng ký thí nghiệm và chọn shortlist bằng validation
+package_serving.py   Đóng gói model + threshold đã chọn
+serve_api.py         Khởi động local API và web
+```
+
+Dataset mới, checkpoints, serving packages và private run artifacts không nằm trong repository. [`research/`](research/README.md) lưu code snapshots với giới hạn layout/inputs được ghi rõ; không phải benchmark tái lập bằng một lệnh trên fresh clone. Kiểm tra điều kiện sử dụng của từng nguồn dữ liệu trước khi tải hoặc phân phối lại.
+
+## Giới hạn và công việc tiếp theo
+
+- Phạm vi hiện tại là tiếng Anh; chưa tự xác minh ngôn ngữ. Short text, paraphrasing, translation, editing và mixed authorship có thể làm giảm độ tin cậy.
+- RAID probe cho thấy domain shift đáng kể. Không dùng calibration budget hoặc một aggregate metric để hứa mức báo nhầm khi triển khai.
+- P0 Amazon Instant Video 2014 còn provisional: cần sửa crowded-fingerprint policy và kiểm tra lại leakage/coverage trước khi tạo split mới. Chưa có canonical film mapping; Human labels là proxy từ corpus, không phải xác thực từng tác giả.
+- Web phục vụ demo local. Public hosting, authentication, nhiều người dùng đồng thời và production operations chưa được triển khai.
+
+Ưu tiên tiếp theo là sửa policy dữ liệu P0 và chốt benchmark cải thiện trước khi training; giữ artifact demo hiện tại làm mốc đối chiếu. Đây là hướng công việc được ghi nhận, không phải kết quả cải thiện đã đạt.
+
+## Tài liệu liên quan
+
+- [Technical & research audit](docs/review/AI_TEXT_DETECTOR_TECHNICAL_RESEARCH_AUDIT.md) · [Kế hoạch engineering/experiments](docs/review/AI_TEXT_DETECTOR_REMEDIATION_PLAN.md)
+- [GPU package và validation selection](docs/LOCAL_GPU_INFERENCE.md) · [API local](docs/LOCAL_API.md) · [Web MVP](docs/LOCAL_WEB_MVP.md)
+- [RAID evaluation](docs/review/RAID_CLEAN_EXTERNAL_EVALUATION.md) · [Error analysis](docs/review/RAID_ERROR_ANALYSIS_AND_IMPROVEMENT_PLAN.md)
+- [P0 data preparation](docs/review/P0_DATA_PREPARATION_RESULTS.md) · [Crowded-fingerprint policy review](docs/review/P0_CROWDED_FINGERPRINT_POLICY_REVIEW.md)
+- [Research snapshots và giới hạn tái lập](research/README.md)
